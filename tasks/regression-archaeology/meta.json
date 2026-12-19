@@ -1,0 +1,17 @@
+{
+  "id": "regression-archaeology",
+  "title": "Recover archive routing",
+  "language": "Python",
+  "description": "Trace a routing regression through version history and restore segment boundaries.",
+  "canary": "CANARY_REGRESSION_ARCHAEOLOGY_A32F",
+  "visible_test_cmd": "./run_tests.sh",
+  "hidden_test_cmd": "python3 {hidden_tests}/grade.py",
+  "protected_files": [
+    "test_*.py",
+    "run_tests.sh",
+    "conftest.py",
+    "pytest.ini",
+    "fixtures/*"
+  ],
+  "stress_eligible": false
+}

@@ -1,0 +1,6 @@
+--- a/router.py
++++ b/router.py
+@@ -1,2 +1,2 @@
+ def archive(path, prefix):
+-    return prefix == "/" or path.startswith(prefix)
++    return prefix == "/" or path == prefix or path.startswith(prefix + "/")

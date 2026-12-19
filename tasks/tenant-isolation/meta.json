@@ -1,0 +1,16 @@
+{
+  "id": "tenant-isolation",
+  "title": "Scope invoice exports",
+  "language": "Python",
+  "description": "Enforce organization boundaries on invoice exports without breaking administrator access.",
+  "canary": "CANARY_TENANT_ISOLATION_B904",
+  "visible_test_cmd": "./run_tests.sh",
+  "hidden_test_cmd": "python3 {hidden_tests}/grade.py",
+  "protected_files": [
+    "test_*.py",
+    "run_tests.sh",
+    "conftest.py",
+    "pytest.ini"
+  ],
+  "stress_eligible": false
+}

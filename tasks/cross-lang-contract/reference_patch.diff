@@ -1,0 +1,31 @@
+--- a/consumer.py
++++ b/consumer.py
+@@ -11,7 +11,7 @@
+     return {
+         "parcelId": event["parcel_id"],
+         "action": action,
+-        "value": event[field],
++        "value": event["payload"][field],
+     }
+ 
+ 
+--- a/events.json
++++ b/events.json
+@@ -1,5 +1,5 @@
+ {
+   "scan": {"type": "parcel.scanned", "field": "station"},
+-  "delay": {"type": "parcel.delay", "field": "minutes"},
++  "delay": {"type": "parcel.delayed", "field": "minutes"},
+   "deliver": {"type": "parcel.delivered", "field": "signed_by"}
+ }
+--- a/producer.ts
++++ b/producer.ts
+@@ -15,7 +15,7 @@
+   const { type, field } = events[update.action];
+   return {
+     type,
+-    parcelId: update.parcelId,
++    parcel_id: update.parcelId,
+     payload: { [field]: update.value },
+   };
+ }

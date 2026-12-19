@@ -1,0 +1,27 @@
+--- a/ledger.go
++++ b/ledger.go
+@@ -3,6 +3,7 @@
+ import "sync"
+ 
+ type account struct {
++	mu    sync.Mutex
+ 	cents int
+ }
+ 
+@@ -28,10 +29,15 @@
+ // Update applies adjust once and returns the resulting balance.
+ func (b *Book) Update(id string, adjust func(int) int) int {
+ 	a := b.lookup(id)
++	a.mu.Lock()
++	defer a.mu.Unlock()
+ 	a.cents = adjust(a.cents)
+ 	return a.cents
+ }
+ 
+ func (b *Book) Balance(id string) int {
+-	return b.lookup(id).cents
++	a := b.lookup(id)
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	return a.cents
+ }

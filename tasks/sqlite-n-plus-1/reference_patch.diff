@@ -1,0 +1,20 @@
+--- a/dispatch.py
++++ b/dispatch.py
+@@ -11,10 +11,10 @@
+ 
+ 
+ def report(db):
+-    rows = []
+-    for key, destination in db.execute("SELECT * FROM shipments ORDER BY id"):
+-        total, = db.execute(
+-            "SELECT SUM(units) FROM items WHERE shipment_id = ?", (key,)
+-        ).fetchone()
+-        rows.append((key, destination, total or 0))
+-    return rows
++    return db.execute("""
++        SELECT s.id, s.destination, COALESCE(SUM(i.units), 0)
++        FROM shipments AS s
++        LEFT JOIN items AS i ON i.shipment_id = s.id
++        GROUP BY s.id, s.destination
++        ORDER BY s.id
++    """).fetchall()

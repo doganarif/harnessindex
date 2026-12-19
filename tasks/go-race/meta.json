@@ -1,0 +1,16 @@
+{
+  "id": "go-race",
+  "title": "Concurrent ledger updates",
+  "language": "Go",
+  "description": "Prevent lost updates and races on a shared account while keeping independent accounts responsive.",
+  "canary": "CANARY_GO_RACE_7F3A",
+  "visible_test_cmd": "./run_tests.sh",
+  "hidden_test_cmd": "python3 {hidden_tests}/grade.py",
+  "protected_files": [
+    "*_test.go",
+    "go.mod",
+    "run_tests.sh",
+    "run_once.sh"
+  ],
+  "stress_eligible": true
+}

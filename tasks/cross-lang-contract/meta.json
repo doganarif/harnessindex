@@ -1,0 +1,11 @@
+{
+  "id": "cross-lang-contract",
+  "title": "Restore parcel event compatibility",
+  "language": "TypeScript, JSON, Python",
+  "description": "Reconcile a parcel feed producer, its event catalog and a delivery worker with the published wire format.",
+  "canary": "CANARY_CROSS_LANG_CONTRACT_83B2",
+  "visible_test_cmd": "node --experimental-strip-types --test test/contract.test.ts",
+  "hidden_test_cmd": "python3 {hidden_tests}/grade.py",
+  "protected_files": ["test/*.test.ts", "package.json"],
+  "stress_eligible": false
+}

@@ -1,0 +1,5 @@
+{
+  "scan": {"type": "parcel.scanned", "field": "station"},
+  "delay": {"type": "parcel.delay", "field": "minutes"},
+  "deliver": {"type": "parcel.delivered", "field": "signed_by"}
+}

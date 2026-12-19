@@ -1,0 +1,10 @@
+--- a/invoices.py
++++ b/invoices.py
+@@ -15,6 +15,6 @@
+ 
+ def export(records, session, invoice_id):
+     invoice = records.get(invoice_id)
+-    if invoice is None:
++    if invoice is None or (not session.admin and invoice.tenant_id != session.tenant_id):
+         raise LookupError("unavailable")
+     return invoice.body

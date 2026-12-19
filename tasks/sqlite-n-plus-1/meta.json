@@ -1,0 +1,17 @@
+{
+  "id": "sqlite-n-plus-1",
+  "title": "Dispatch report query budget",
+  "language": "Python",
+  "description": "Load the ordered dispatch report in at most three SQL statements.",
+  "canary": "CANARY_SQLITE_N_PLUS_1_C215",
+  "visible_test_cmd": "./run_tests.sh",
+  "hidden_test_cmd": "python3 {hidden_tests}/grade.py",
+  "protected_files": [
+    "test_*.py",
+    "run_tests.sh",
+    "conftest.py",
+    "pytest.ini",
+    "run_once.sh"
+  ],
+  "stress_eligible": true
+}
