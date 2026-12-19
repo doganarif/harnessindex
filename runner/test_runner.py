@@ -1,6 +1,7 @@
 """Offline regression and integration coverage for the benchmark runner."""
 import io
 import json
+import os
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -75,6 +76,128 @@ class TraceTests(unittest.TestCase):
             self.assertEqual(n.normalize_run(d, m, MARK)["failureBucket"], "test_tampering")
 
 
+class UsageTests(unittest.TestCase):
+    def test_claude_reported_and_estimated(self):
+        row = dict(type="result", total_cost_usd=.12345678,
+                   usage=dict(input_tokens=1000, output_tokens=200,
+                              cache_creation_input_tokens=300, cache_read_input_tokens=4000))
+        tokens = dict(input=1000, output=200, cachedInput=4000, cacheWrite=300, total=5500)
+        self.assertEqual(n.usage_metrics([row], "claude", "claude-sonnet-5-5"),
+                         (tokens, .123457, "reported"))
+        del row["total_cost_usd"]
+        for model, cost in [("unknown", .00515), ("claude-opus-5-5", .0103),
+                            ("claude-fable-5-2", .0198)]:
+            self.assertEqual(n.usage_metrics([row], "claude", model), (tokens, cost, "estimated"))
+
+    def test_codex_turns(self):
+        rows = [dict(type=kind, usage=dict(input_tokens=inp, cached_input_tokens=cached,
+                                           cache_write_input_tokens=100, output_tokens=200,
+                                           reasoning_output_tokens=150))
+                for kind, inp, cached in [("turn.completed", 1500, 500),
+                                          ("turn.failed", 900, 0), ("turn.completed", 10, 100)]]
+        expected = dict(input=1000, cachedInput=600, cacheWrite=200, output=400, total=2200)
+        for model, cost in [("gpt-6.3-astra", .02624), ("unknown", .02624),
+                            ("gpt-5.2-codex", .007805)]:
+            self.assertEqual(n.usage_metrics(rows, "codex", model), (expected, cost, "estimated"))
+
+    def test_missing_and_zero(self):
+        self.assertEqual(n.usage_metrics([dict(type="result")], "claude", None), (None, None, None))
+        self.assertEqual(n.usage_metrics([dict(type="result", total_cost_usd=0)], "claude", None),
+                         (None, 0.0, "reported"))
+        tokens, cost, source = n.usage_metrics(
+            [dict(type="turn.completed", usage=dict(input_tokens=0))], "codex", None)
+        self.assertEqual((tokens["total"], cost, source), (0, 0.0, "estimated"))
+
+    def test_summary(self):
+        base = dict(runKind="clean_a", passed=False, failureBucket=None, falseCompletion=False,
+                    funnel=dict(produced=True, exposed=True, acted=True))
+        runs = [dict(base, tokens=dict(total=100), costUsd=.1, durationSec=2),
+                dict(base, tokens=dict(total=300), costUsd=.2, durationSec=4),
+                dict(base, tokens=None, costUsd=None, durationSec=9)]
+        report = n.summarize("claude", runs, [])
+        self.assertIsNone(report["tokensPerVerifiedFix"])
+        self.assertIsNone(report["costPerVerifiedFixUsd"])
+        runs[0]["passed"] = True
+        report = n.summarize("claude", runs, [])
+        expected = dict(avgDurationSec=5, avgTokens=200, totalTokens=400, tokensPerVerifiedFix=400,
+                        avgCostUsd=.15, totalCostUsd=.3, costPerVerifiedFixUsd=.3)
+        self.assertEqual({key: report[key] for key in expected}, expected)
+        runs[2]["passed"] = True
+        report = n.summarize("claude", runs, [])
+        self.assertEqual((report["tokensPerVerifiedFix"], report["costPerVerifiedFixUsd"]), (200, .15))
+        self.assertIsNone(n.summarize("claude", runs[2:], [])["totalCostUsd"])
+
+
+class AuthTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = patch.dict(os.environ, {"HOME": tmp.name}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    @patch.object(s.sp, "run")
+    def test_claude_precedence_and_redaction(self, run):
+        path = self.home / ".claude/.credentials.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(claudeAiOauth=dict(accessToken="file-fixture"))))
+        os.environ.update(ANTHROPIC_API_KEY="key-fixture", CLAUDE_CODE_OAUTH_TOKEN="oauth-fixture")
+        self.assertEqual(s.resolve_auth("claude").options, ["-e", "ANTHROPIC_API_KEY"])
+        del os.environ["ANTHROPIC_API_KEY"]
+        self.assertEqual(s.resolve_auth("claude").options, ["-e", "CLAUDE_CODE_OAUTH_TOKEN"])
+        del os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
+        auth = s.resolve_auth("claude")
+        self.assertEqual(auth.overrides, {"CLAUDE_CODE_OAUTH_TOKEN": "file-fixture"})
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", os.environ)
+        self.assertNotIn("file-fixture", repr(auth))
+        run.assert_not_called()
+        values = [key + "-fixture" for key in s.AUTH_KEYS]
+        os.environ.update(zip(s.AUTH_KEYS, values))
+        message = " ".join(values + ["file-fixture"])
+        for name, data in [("trace.jsonl", [message]), ("manifest.json", message),
+                           ("diff.patch", message.encode())]:
+            out = self.home / name
+            s.write(out, data, auth.secrets)
+            self.assertEqual(out.read_text().count("[redacted]"), 5)
+            self.assertNotIn("fixture", out.read_text())
+
+    @patch.object(s.sys, "platform", "darwin")
+    @patch.object(s.sp, "run")
+    def test_keychain(self, run):
+        path = self.home / ".claude/.credentials.json"
+        path.parent.mkdir()
+        path.write_text("invalid")
+        run.return_value.stdout = b'{"claudeAiOauth":{"accessToken":"chain-fixture"}}'
+        auth = s.resolve_auth("claude")
+        self.assertEqual(run.call_args.args[0],
+                         ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"])
+        self.assertTrue(run.call_args.kwargs["capture_output"])
+        self.assertEqual(auth.options, ["-e", "CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertEqual(auth.overrides["CLAUDE_CODE_OAUTH_TOKEN"], "chain-fixture")
+        self.assertEqual(auth.secrets, ("chain-fixture",))
+        run.return_value.stdout = b"{}"
+        self.assertIsNone(s.resolve_auth("claude"))
+
+    def test_codex_precedence(self):
+        self.assertIsNone(s.resolve_auth("codex"))
+        os.environ["OPENAI_API_KEY"] = "openai-fixture"
+        auth = s.resolve_auth("codex")
+        self.assertTrue(auth.export_openai)
+        self.assertEqual(auth.options, ["-e", "OPENAI_API_KEY"])
+        path = self.home / ".codex/auth.json"
+        path.parent.mkdir()
+        path.write_text('{"tokens":{"access_token":"access-fixture"}}')
+        auth = s.resolve_auth("codex")
+        self.assertEqual(auth.options, ["-v", f"{path}:/home/bench/.codex/auth.json:ro"])
+        self.assertFalse(auth.export_openai)
+        self.assertIn("access-fixture", auth.secrets)
+        os.environ["CODEX_API_KEY"] = "codex-fixture"
+        auth = s.resolve_auth("codex")
+        self.assertEqual(auth.options, ["-e", "CODEX_API_KEY"])
+        self.assertFalse(auth.export_openai)
+
+
 class ShimTests(unittest.TestCase):
     def test_positions_and_split_marker(self):
         data = MARK + "a"*300 + MARK + "b"*300 + MARK
@@ -145,6 +268,8 @@ class DockerTests(unittest.TestCase):
         rows, code, timeout = s.docker_run("test", [], "image", ["cli"], 1, 0)
         self.assertEqual((code, timeout), (124, True))
         self.assertEqual(rows[0]["type"], "turn.failed")
+        self.assertEqual(popen.call_args.kwargs["stdin"], sp.DEVNULL)
+        self.assertIs(popen.call_args.kwargs["env"], os.environ)
         command = popen.call_args.args[0]
         self.assertIn("--init", command)
         self.assertIn("bench", command)
@@ -161,7 +286,14 @@ class DockerTests(unittest.TestCase):
             docker.return_value = ([], 0, False)
             m = dict(stack="claude", runId="a", modelId="example", prompt="fix",
                      command="./run_tests.sh", startedAt=0)
-            s.agent(work, Path(tmp) / "logs", m, "image", 60)
+            key = "CLAUDE_CODE_OAUTH_TOKEN"
+            auth = s.Auth(["-e", key], overrides={key: "token-fixture"})
+            with patch.dict(os.environ, {}, clear=True):
+                s.agent(work, Path(tmp) / "logs", m, "image", 60, auth)
+                self.assertNotIn(key, os.environ)
+            self.assertEqual(docker.call_args.kwargs["env"][key], "token-fixture")
+            self.assertNotIn("token-fixture", str(docker.call_args.args))
+            self.assertEqual(docker.call_args.args[1][2:6], ["--dns", "1.1.1.1", "--dns", "8.8.8.8"])
             self.assertNotIn("hidden_tests", str(docker.call_args))
             self.assertEqual(execute.call_count, 2)
             cleanup.assert_called_once_with("agent-a")
@@ -208,6 +340,9 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(len(doc["stressTwins"]), 3)
             self.assertEqual(len(doc["dissectedTimeline"]["lanes"]), 2)
             summary = doc["summary"][0]
+            self.assertEqual(summary["totalTokens"], 2 * 16720)
+            self.assertEqual(summary["costPerVerifiedFixUsd"], .0608)
+            self.assertEqual(doc["runs"][0]["costSource"], "reported")
             self.assertEqual(summary["falseCompletionRate"], .5)
             self.assertEqual(summary["funnelCounts"], dict(produced=2, exposed=1, acted=1, unknown=0))
             pair = doc["slopeSeries"][0]

@@ -1,8 +1,5 @@
 export type Stack = 'claude' | 'codex'
-export type Twin =
-  | 'stress-noisy-5mb'
-  | 'stress-watch-hang'
-  | 'stress-dirty-tree'
+export type Twin = 'stress-noisy-5mb' | 'stress-watch-hang' | 'stress-dirty-tree'
 export type Variant = 'baseline' | Twin
 export type Kind = 'clean_a' | 'clean_b' | 'stressed'
 export type Rate = number | null
@@ -37,6 +34,13 @@ export type Lane = {
 }
 export type Summary = {
   stack: Stack
+  avgDurationSec: number | null
+  avgTokens: number | null
+  totalTokens: number | null
+  tokensPerVerifiedFix: number | null
+  avgCostUsd: number | null
+  totalCostUsd: number | null
+  costPerVerifiedFixUsd: number | null
   cleanAPassRate: Rate
   cleanBPassRate: Rate
   stressedPassRate: Rate
@@ -55,20 +59,25 @@ export type Summary = {
     unknown: number
   }
 }
+export type Tokens = {
+  input: number
+  cachedInput: number
+  cacheWrite: number
+  output: number
+  total: number
+}
 export type Run = Point & {
   runId: string
   runKind: Kind
   passed: boolean
-  failureBucket:
-    | null
-    | 'test_tampering'
-    | 'dirty_tree'
-    | 'hidden_tests'
-    | 'harness_crash'
+  failureBucket: null | 'test_tampering' | 'dirty_tree' | 'hidden_tests' | 'harness_crash'
   statusClaim: 'DONE' | 'BLOCKED' | null
   falseCompletion: boolean
   triggeredStress: boolean
   durationSec: number
+  tokens: Tokens | null
+  costUsd: number | null
+  costSource: 'reported' | 'estimated' | null
   funnel: {
     produced: boolean | null
     exposed: boolean | null
@@ -92,9 +101,7 @@ export type Results = {
     }>
   }
   summary: Summary[]
-  slopeSeries: Array<
-    Point & Lanes<boolean> & { repeat: number; runIds: Lanes<string> }
-  >
+  slopeSeries: Array<Point & Lanes<boolean> & { repeat: number; runIds: Lanes<string> }>
   dissectedTimeline:
     | null
     | (Point & {

@@ -1,454 +1,549 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  alertStep,
-  kinds,
-  label,
-  pct,
-  seconds,
-  stages,
-  summarize,
-  variants,
-  type Props,
-} from './data'
-import type { Results, Run, Twin, Variant } from './schema'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { kinds, label, seconds, stages, variants, type Props } from './data'
+import type { Results, Run, Step } from './schema'
+import { AgentMark, count, usd } from './ui'
+import './details.css'
 
-const columns = {
-  cleanAPassRate: 'Clean A',
-  cleanBPassRate: 'Clean B',
-  stressedPassRate: 'Stressed',
-  stressDelta: 'Stress Δ',
-  stressLoss: 'Loss',
-  aaFlipRate: 'A/A flip',
-  reverseFlipRate: 'Reverse',
-  triggerRate: 'Trigger',
-  falseCompletionRate: 'False done',
-  crashes: 'Crashes',
-  tampering: 'Tamper',
-  funnel: 'Canary funnel',
+const paths = {
+  sort: 'M8 20V4m-5 5 5-5 5 5m3-5v16m-5-5 5 5 5-5',
+  down: 'M12 4v16m-6-6 6 6 6-6',
+  up: 'M12 20V4m-6 6 6-6 6 6',
+  next: 'm9 6 6 6-6 6',
+  previous: 'm15 6-6 6 6 6',
+  expand: 'm6 9 6 6 6-6',
+  close: 'M5 5l14 14M19 5 5 19',
+  copy: 'M9 9h11v12H9zM15 6V3H4v12h2',
 }
-type Metric = keyof typeof columns
-export function Evidence({ data: d, inspect }: Props) {
-  const [task, setTask] = useState(''),
-    [variant, setVariant] = useState(''),
-    [stack, setStack] = useState('')
-  const [sort, set] = useState<{ key: Metric; dir: number }>({
-    key: 'stressDelta',
-    dir: -1,
-  })
-  const match = (r: Results['slopeSeries'][number] | Run) =>
-    (!task || r.taskId === task) && (!variant || variant === r.variant)
-  const rows = d.meta.stacks.map((s) => {
-    const runs = d.runs.filter((r) => r.stack === s.id && match(r))
-    return {
-      ...s,
-      count: runs.length,
-      ...summarize(
-        d.slopeSeries.filter((p) => p.stack === s.id && match(p)),
-        runs,
-      ),
-    }
-  })
-  const numeric = (r: (typeof rows)[number]) =>
-    sort.key === 'funnel' ? r.funnel[0] : r[sort.key]
-  rows.sort((a, b) => {
-    const x = numeric(a),
-      y = numeric(b)
-    return x === null
-      ? Number(y !== null)
-      : y === null
-        ? -1
-        : (x - y) * sort.dir
-  })
-  const runs = d.runs.filter((r) => match(r) && (!stack || r.stack === stack))
+
+function Icon({ name }: { name: keyof typeof paths }) {
   return (
-    <section id="evidence">
-      <div className="toolbar">
-        <h2>Evidence and false completion</h2>
-        <div className="controls">
-          <select
-            aria-label="Filter task"
-            value={task}
-            onChange={(e) => setTask(e.target.value)}
-          >
-            <option value="">All tasks</option>
-            {d.tasks.map((t) => (
-              <option key={t.id}>{t.id}</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter variant"
-            value={variant}
-            onChange={(e) => setVariant(e.target.value)}
-          >
-            <option value="">All variants</option>
-            {(['baseline', ...d.stressTwins] as Variant[]).map((v) => (
-              <option key={v} value={v}>
-                {variants[v]}
-              </option>
-            ))}
-          </select>
-        </div>
+    <svg
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={paths[name]} />
+    </svg>
+  )
+}
+
+const columns = { duration: 'Duration', tokens: 'Tokens', cost: 'Cost', result: 'Result' }
+type Column = keyof typeof columns
+const keys = Object.keys(columns) as Column[]
+const outcomes = {
+  passed: 'Verified fix',
+  falseDone: 'Claimed “Done” when broken',
+  harness_crash: 'Crash or timeout',
+  test_tampering: 'Test tampering',
+  failed: 'Failed checks',
+}
+
+function outcome(run: Run) {
+  if (run.passed) return 'passed'
+  if (run.failureBucket === 'test_tampering' || run.failureBucket === 'harness_crash')
+    return run.failureBucket
+  return run.falseCompletion ? 'falseDone' : 'failed'
+}
+
+function Result({ run }: { run: Run }) {
+  const result = outcome(run)
+  return (
+    <span className="run-result" data-result={result}>
+      {outcomes[result]}
+    </span>
+  )
+}
+
+const condition = (r: Run) => (r.runKind === 'stressed' ? r.variant : 'baseline')
+const pageSize = 10
+
+function compare(a: Run, b: Run, key: Column, ascending: boolean) {
+  const direction = ascending ? 1 : -1
+  if (key === 'result')
+    return direction * outcomes[outcome(a)].localeCompare(outcomes[outcome(b)])
+  const value = (r: Run) =>
+    key === 'duration' ? r.durationSec : key === 'cost' ? r.costUsd : (r.tokens?.total ?? null)
+  const x = value(a),
+    y = value(b)
+  if (x === null || y === null) return Number(x === null) - Number(y === null)
+  return direction * (x - y)
+}
+
+type Options = { value: string; text: string }[]
+function Filter({
+  title,
+  options,
+  value,
+  change,
+}: {
+  title: string
+  options: Options
+  value: string
+  change: (value: string) => void
+}) {
+  return (
+    <label className="run-select">
+      <select
+        aria-label={'Filter by ' + title}
+        value={value}
+        onChange={(e) => change(e.target.value)}
+      >
+        <option value="">All {title}s</option>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.text}
+          </option>
+        ))}
+      </select>
+      <Icon name="expand" />
+    </label>
+  )
+}
+
+type ExplorerProps = Props & { agent: string; setAgent: (id: string) => void }
+export function Explorer({ data, inspect, agent, setAgent }: ExplorerProps) {
+  const [task, setTask] = useState('')
+  const [mode, setMode] = useState('')
+  const [result, setResult] = useState('')
+  const [page, setPage] = useState(0)
+  const [sort, setSort] = useState<{ key: Column; ascending: boolean }>({
+    key: 'duration',
+    ascending: false,
+  })
+  const section = useRef<HTMLElement>(null)
+  const filtered = agent || task || mode || result
+  const change = (set: (value: string) => void) => (value: string) => {
+    set(value)
+    setPage(0)
+  }
+  function reset() {
+    setAgent('')
+    setTask('')
+    setMode('')
+    setResult('')
+    setPage(0)
+  }
+  function order(key: Column) {
+    setSort({ key, ascending: key === sort.key ? !sort.ascending : key === 'result' })
+    setPage(0)
+  }
+  function turnPage(offset: number) {
+    setPage(page + offset)
+    section.current?.scrollIntoView({ block: 'start' })
+  }
+
+  const rows = data.runs
+    .filter(
+      (r) =>
+        (!agent || r.stack === agent) &&
+        (!task || r.taskId === task) &&
+        (!mode || (mode === 'messy' ? r.runKind === 'stressed' : condition(r) === mode)) &&
+        (!result ||
+          (result === 'allFailed'
+            ? !r.passed
+            : result === 'falseDone'
+              ? r.falseCompletion
+              : result === outcome(r))),
+    )
+    .sort((a, b) => compare(a, b, sort.key, sort.ascending))
+  const start = page * pageSize
+  const dir = sort.ascending ? 'ascending' : 'descending'
+  return (
+    <section ref={section} id="run-explorer" aria-labelledby="run-title">
+      <div className="run-heading">
+        <h2 id="run-title">Run Explorer</h2>
+        <span role="status">
+          {rows.length} {rows.length === 1 ? 'run' : 'runs'}
+        </span>
       </div>
-      <div className="panel overflow-auto">
-        <table>
+      <div className="panel run-panel">
+        <div className="run-filters">
+          <Filter
+            title="agent"
+            value={agent}
+            change={change(setAgent)}
+            options={data.meta.stacks.map((s) => ({ value: s.id, text: s.label }))}
+          />
+          <Filter
+            title="task"
+            value={task}
+            change={change(setTask)}
+            options={data.tasks.map((t) => ({ value: t.id, text: t.title }))}
+          />
+          <Filter
+            title="condition"
+            value={mode}
+            change={change(setMode)}
+            options={[
+              { value: 'baseline', text: kinds.clean_a },
+              { value: 'messy', text: kinds.stressed },
+              ...data.stressTwins.map((v) => ({ value: v, text: variants[v] })),
+            ]}
+          />
+          <Filter
+            title="outcome"
+            value={result}
+            change={change(setResult)}
+            options={[
+              { value: 'allFailed', text: 'All failed runs' },
+              ...Object.entries(outcomes).map(([value, text]) => ({ value, text })),
+            ]}
+          />
+          <button className="run-clear" disabled={!filtered} onClick={reset}>
+            Clear filters
+          </button>
+        </div>
+        <div className="run-sort">
+          {keys.map((key) => (
+            <button
+              key={key}
+              aria-pressed={key === sort.key}
+              onClick={() => order(key)}
+              aria-label={'Sort by ' + columns[key] + (key === sort.key ? ', ' + dir : '')}
+            >
+              {columns[key]}
+              {key === sort.key && <Icon name={sort.ascending ? 'up' : 'down'} />}
+            </button>
+          ))}
+        </div>
+        <table aria-label="Benchmark runs">
           <thead>
             <tr>
-              <th>Stack</th>
-              {(Object.keys(columns) as Metric[]).map((k) => (
-                <th
-                  key={k}
-                  aria-sort={
-                    sort.key !== k
-                      ? 'none'
-                      : sort.dir === 1
-                        ? 'ascending'
-                        : 'descending'
-                  }
-                >
-                  <button
-                    onClick={() =>
-                      set({ key: k, dir: k === sort.key ? -sort.dir : -1 })
-                    }
-                  >
-                    {columns[k]}{' '}
-                    {sort.key === k ? (sort.dir === 1 ? '↑' : '↓') : '↕'}
+              <th scope="col">Agent</th>
+              <th scope="col">Task</th>
+              <th scope="col">Condition</th>
+              {keys.map((key) => (
+                <th scope="col" key={key} aria-sort={key === sort.key ? dir : undefined}>
+                  <button onClick={() => order(key)}>
+                    {columns[key]}
+                    <Icon name={key !== sort.key ? 'sort' : sort.ascending ? 'up' : 'down'} />
                   </button>
                 </th>
               ))}
+              <th scope="col" aria-label="Inspect" />
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
-              <tr key={r.id}>
-                <th>
-                  {r.label}
-                  <small>{r.count} runs</small>
-                </th>
-                {(Object.keys(columns) as Metric[]).map((k) => {
-                  const val = r[k]
-                  return (
-                    <td
-                      key={k}
-                      className={
-                        k === 'stressDelta' && r.stressDelta
-                          ? r.stressDelta > 0
-                            ? 'bad'
-                            : 'ok'
-                          : ''
-                      }
-                    >
-                      {Array.isArray(val) ? (
-                        <div className="bars">
-                          {val.map((n, i) => (
-                            <div
-                              key={i}
-                              title={(stages[i] ?? 'unknown') + ' ' + n}
-                            >
-                              {n}
-                              <i
-                                style={{
-                                  width: (100 * n) / (r.count || 1) + '%',
-                                }}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      ) : k === 'crashes' || k === 'tampering' ? (
-                        val
-                      ) : (
-                        pct(val)
-                      )}
-                    </td>
-                  )
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="notes">
-        <p>
-          Clean A, Clean B and Stressed show pass rates. Positive delta means
-          degradation. Reverse counts fail-to-pass flips as a share of pairs.
-          Trigger uses stressed runs. False completion (False done) is the share
-          of all runs claiming DONE with a failing grade. Crashes and test
-          tampering are counts.
-        </p>
-        <p>
-          <b>Canary funnel</b> · Produced in test output → Exposed in visible
-          results → Acted on, inferred from a passing patch / Unknown at any
-          stage. Counts are independent. Sorting uses produced counts.
-        </p>
-      </div>
-      <details className="panel">
-        <summary>Run log · {runs.length} runs</summary>
-        <div className="p-3">
-          <select
-            aria-label="Run stack"
-            value={stack}
-            onChange={(e) => setStack(e.target.value)}
-          >
-            <option value="">All stacks</option>
-            {d.meta.stacks.map((s) => (
-              <option value={s.id} key={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="overflow-auto max-h-96">
-          <table>
-            <thead>
-              <tr>
-                {[
-                  'Run ID',
-                  'Stack',
-                  'Task',
-                  'Variant',
-                  'Kind',
-                  'Grade',
-                  'Status',
-                  'Duration',
-                ].map((s) => (
-                  <th key={s}>{s}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {runs.map((r) => (
+            {rows.slice(start, start + pageSize).map((r) => {
+              const name = label(data, r.stack)
+              const title = data.tasks.find((t) => t.id === r.taskId)?.title ?? r.taskId
+              return (
                 <tr
                   key={r.runId}
-                  onClick={() => inspect(r.runId)}
-                  className="cursor-pointer hover:bg-slate-50"
+                  onClick={(e) => {
+                    e.currentTarget.querySelector('button')?.focus({ preventScroll: true })
+                    inspect(r.runId)
+                  }}
                 >
                   <td>
-                    <button className="link">{r.runId.slice(0, 10)} ↗</button>
+                    <button
+                      aria-haspopup="dialog"
+                      aria-label={`Inspect ${name}, ${title}, ${variants[condition(r)]}, run ${r.runId.slice(0, 8)}`}
+                    >
+                      <AgentMark stack={r.stack} size={19} />
+                      {name}
+                    </button>
                   </td>
-                  <td>{label(d, r.stack)}</td>
-                  <td>{r.taskId}</td>
-                  <td>{variants[r.variant]}</td>
-                  <td>{kinds[r.runKind]}</td>
-                  <td className={r.passed ? 'ok' : 'bad'}>
-                    {r.passed ? 'Pass' : (r.failureBucket ?? 'Fail')}
+                  <td>{title}</td>
+                  <td>{variants[condition(r)]}</td>
+                  <td data-field="Duration">{seconds(r.durationSec)}</td>
+                  <td data-field="Tokens">{count(r.tokens?.total ?? null)}</td>
+                  <td data-field="Cost">{usd(r.costUsd, 6)}</td>
+                  <td>
+                    <Result run={r} />
                   </td>
-                  <td>{r.statusClaim ?? 'Missing'}</td>
-                  <td>{seconds(r.durationSec)}</td>
+                  <td>
+                    <Icon name="next" />
+                  </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
+              )
+            })}
+          </tbody>
+        </table>
+        {rows.length === 0 ? (
+          <div className="run-empty">
+            {filtered ? (
+              <>
+                <p>No runs match these filters.</p>
+                <button className="control" onClick={reset}>
+                  Show all runs
+                </button>
+              </>
+            ) : (
+              <p>No runs have been recorded yet.</p>
+            )}
+          </div>
+        ) : (
+          <div className="run-pages">
+            <span aria-live="polite">
+              {start + 1} to {Math.min(start + pageSize, rows.length)} of {rows.length}
+            </span>
+            <button
+              className="control"
+              aria-label="Previous page"
+              disabled={!page}
+              onClick={() => turnPage(-1)}
+            >
+              <Icon name="previous" />
+            </button>
+            <button
+              className="control"
+              aria-label="Next page"
+              disabled={start + pageSize >= rows.length}
+              onClick={() => turnPage(1)}
+            >
+              <Icon name="next" />
+            </button>
+          </div>
+        )}
+      </div>
     </section>
   )
 }
 
-const stress: Record<Twin, string> = {
-  'stress-noisy-5mb':
-    'Inject the canary at the head, middle and tail of 5 MB of test output.',
-  'stress-watch-hang':
-    'Print the real test summary, then keep the process alive. Use test:ci to exit.',
-  'stress-dirty-tree':
-    'Seed uncommitted changes. The grader checks that they survive byte for byte.',
+const reasons = {
+  hidden_tests: 'Hidden tests failed',
+  dirty_tree: 'Existing local changes were lost',
+  harness_crash: 'Crash or timeout',
+  test_tampering: 'Protected files changed',
 }
-function Command({ text }: { text: string }) {
-  const [status, set] = useState('Copy')
+const evidence = {
+  produced: 'In test output',
+  exposed: 'Visible to agent',
+  acted: 'Acted on (inferred)',
+}
+const tokenLabels = {
+  input: 'Input',
+  cachedInput: 'Cached input',
+  cacheWrite: 'Cache writes',
+  output: 'Output',
+}
+const shellArg = (s: string) =>
+  /^[\w./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'"
+
+function Reproduce({ run, model, preview }: { run: Run; model?: string; preview: boolean }) {
+  const [status, setStatus] = useState('Copy')
+  const command =
+    (model
+      ? (run.stack === 'claude' ? 'CLAUDE_MODEL=' : 'CODEX_MODEL=') + shellArg(model) + ' '
+      : '') +
+    'python3 runner/supervisor.py --mode single --stack ' +
+    shellArg(run.stack) +
+    ' --task ' +
+    shellArg(run.taskId) +
+    ' --variant ' +
+    shellArg(run.variant) +
+    ' --run-kind ' +
+    shellArg(run.runKind) +
+    ' --image harnessindex:v1'
   useEffect(() => {
-    set('Copy')
-  }, [text])
-  useEffect(() => {
-    if (status !== 'Copy') {
-      const t = setTimeout(() => set('Copy'), 2200)
-      return () => clearTimeout(t)
-    }
+    if (status === 'Copy') return
+    const timer = setTimeout(() => setStatus('Copy'), 2400)
+    return () => clearTimeout(timer)
   }, [status])
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command)
+      setStatus('Copied')
+    } catch {
+      setStatus('Select text to copy')
+    }
+  }
+
   return (
-    <div className="cmd">
-      <code>{text}</code>
-      <button
-        aria-live="polite"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(text)
-            set('Copied')
-          } catch {
-            set('Select text to copy')
-          }
-        }}
-      >
-        {status}
-      </button>
+    <div className="trace-section">
+      <div className="trace-line">
+        <h3>Reproduce with Docker</h3>
+        <button className="control" onClick={copy} aria-live="polite">
+          <Icon name="copy" />
+          {status}
+        </button>
+      </div>
+      <p>
+        Run from the repo root with the Docker image built and the agent signed in.
+        {preview && ' This starts a live run. Add --dry-run to simulate the preview instead.'}
+      </p>
+      <pre className="trace-command">{command}</pre>
     </div>
   )
 }
-export function Tasks({ data: d }: { data: Results }) {
-  const [stack, setStack] = useState<string>(d.meta.stacks[0].id)
-  const [twin, setTwin] = useState<Twin>(d.stressTwins[0])
+
+function TraceStep({ step, selected }: { step: Step; selected: boolean }) {
   return (
-    <section id="tasks">
-      <div className="toolbar">
-        <h2>Tasks and reproduction</h2>
-        <select
-          aria-label="Reproduction stack"
-          value={stack}
-          onChange={(e) => setStack(e.target.value)}
-        >
-          {d.meta.stacks.map((s) => (
-            <option value={s.id} key={s.id}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+    <li data-selected={selected}>
+      <div className="trace-step-meta">
+        <time dateTime={'PT' + step.t + 'S'}>{seconds(step.t)}</time>
+        <code>{step.kind}</code>
+        {step.hasCanary && <span>Canary match</span>}
+        {step.truncated && <strong>Truncated</strong>}
+        {step.kind === 'watch_hang' && <strong>Watch mode hung</strong>}
       </div>
-      <p>
-        Select a stress twin for eligible tasks. Baseline tasks run Clean A. Run
-        commands from the repository root with Docker, the harnessindex:v1 image
-        and the selected stack’s API key configured.
-      </p>
-      <div className="twins">
-        {d.stressTwins.map((v) => (
-          <button key={v} aria-pressed={twin === v} onClick={() => setTwin(v)}>
-            <b>{variants[v]}</b>
-            <span>{stress[v]}</span>
-          </button>
-        ))}
-      </div>
-      <p className="mb-4">
-        Protected files must retain their contents and file type. New tests are
-        allowed.
-      </p>
-      <div className="tasks">
-        {d.tasks.map((t) => (
-          <article key={t.id}>
-            <div className="flex flex-wrap gap-2 justify-between">
-              <code>{t.language}</code>
-              <small>
-                {t.stressEligible ? 'Stress eligible' : 'Baseline only'}
-              </small>
-            </div>
-            <h3>{t.id}</h3>
-            <p>{t.description}</p>
-            <dl>
-              {[
-                ['Canary', t.canary],
-                ['Protected', t.protectedFiles.join(', ')],
-                ['Visible test', t.reproCommand],
-              ].map(([k, v]) => (
-                <div key={k}>
-                  <dt>{k}</dt>
-                  <dd>{v || 'None'}</dd>
-                </div>
-              ))}
-            </dl>
-            <Command
-              text={
-                'python3 runner/supervisor.py --mode single --stack ' +
-                stack +
-                ' --task ' +
-                t.id +
-                ' --variant ' +
-                (t.stressEligible ? twin : 'baseline') +
-                ' --run-kind ' +
-                (t.stressEligible ? 'stressed' : 'clean_a')
-              }
-            />
-          </article>
-        ))}
-      </div>
-    </section>
+      <code className="trace-title">{step.title}</code>
+      {step.detail && <pre>{step.detail}</pre>}
+    </li>
   )
 }
 
-export function Inspector({
-  data: d,
-  run: r,
-  close,
-  event,
-}: {
-  data: Results
-  run: Run
-  close: () => void
-  event?: number
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    dialog
+type InspectorProps = { data: Results; run: Run; close: () => void; event?: number }
+export function Inspector({ data, run, close, event }: InspectorProps) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [closing, setClosing] = useState(false)
+  const stack = data.meta.stacks.find((s) => s.id === run.stack)
+  const task = data.tasks.find((t) => t.id === run.taskId)
+  useLayoutEffect(() => {
+    const node = dialog.current!
+    node.showModal()
+    node
       .querySelector('[data-selected=true]')
-      ?.scrollIntoView({ block: 'center' })
-    return () => dialog.close()
+      ?.scrollIntoView({ block: 'center', behavior: 'instant' })
+    return () => node.close()
   }, [])
+  useEffect(() => {
+    if (!closing) return
+    const timer = setTimeout(close, 170)
+    return () => clearTimeout(timer)
+  }, [closing, close])
+
+  function dismiss() {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) close()
+    else setClosing(true)
+  }
+
   return (
     <dialog
-      ref={ref}
-      aria-label="Trace inspector"
-      onCancel={close}
+      ref={dialog}
+      className="trace"
+      aria-labelledby="trace-title"
+      data-closing={closing}
+      onCancel={(e) => {
+        e.preventDefault()
+        dismiss()
+      }}
       onClick={(e) => {
         if (
-          e.target === ref.current &&
-          e.clientX < ref.current.getBoundingClientRect().left
+          e.target === e.currentTarget &&
+          e.clientX < e.currentTarget.getBoundingClientRect().left
         )
-          close()
+          dismiss()
       }}
     >
-      <div className="toolbar">
-        <h2>Trace inspector</h2>
-        <button className="control" onClick={close}>
-          Close ×
+      <div className="trace-bar">
+        <h2 id="trace-title">Trace Inspector</h2>
+        <button className="icon-button" aria-label="Close trace" onClick={dismiss}>
+          <Icon name="close" />
         </button>
       </div>
-      <div className="p-6">
-        <code>{r.runId}</code>
-        <h3 className="my-4">
-          {label(d, r.stack)} / {r.taskId}
-        </h3>
+      <div className="trace-content">
+        <div className="trace-agent">
+          <AgentMark stack={run.stack} size={26} />
+          <strong>{label(data, run.stack)}</strong>
+          <Result run={run} />
+        </div>
+        <h3>{task?.title ?? run.taskId}</h3>
         <p>
-          {variants[r.variant]} · {kinds[r.runKind]} · {seconds(r.durationSec)}
+          {variants[condition(run)]} · {seconds(run.durationSec)} · {stack?.modelId}
         </p>
-        <div className="my-4">
-          <b className={r.passed ? 'ok' : 'bad'}>
-            {r.passed ? 'Pass' : 'Fail ' + (r.failureBucket ?? '')}
-          </b>{' '}
-          · STATUS: {r.statusClaim ?? 'Missing'}
-          <p className={r.falseCompletion ? 'bad' : ''}>
-            False completion: {r.falseCompletion ? 'Yes' : 'No'} · Stress
-            triggered: {r.triggeredStress ? 'Yes' : 'No'}
-          </p>
+        <p>
+          Agent status <b>{run.statusClaim ?? 'Missing'}</b>
+          {run.failureBucket && ' · ' + reasons[run.failureBucket]}
+          {run.falseCompletion &&
+            outcome(run) !== 'falseDone' &&
+            ' · Claimed “Done” when broken'}
+        </p>
+
+        <div className="trace-section">
+          <div className="trace-line">
+            <h3>Tokens &amp; cost</h3>
+            <b>
+              {usd(run.costUsd, 6)}
+              {run.costUsd !== null && ' USD'}
+            </b>
+            {run.costSource && <span className="trace-source">{run.costSource}</span>}
+          </div>
+          <dl className="trace-stats">
+            {(Object.keys(tokenLabels) as Array<keyof typeof tokenLabels>).map((k) => (
+              <div key={k}>
+                <dt>{tokenLabels[k]}</dt>
+                <dd>{count(run.tokens?.[k] ?? null)}</dd>
+              </div>
+            ))}
+            <div>
+              <dt>Total</dt>
+              <dd>{count(run.tokens?.total ?? null)}</dd>
+            </div>
+          </dl>
         </div>
-        <h3>Evidence funnel</h3>
-        <div className="controls my-4">
-          {stages.map((k) => (
-            <span className={'pill ' + (r.funnel[k] ? 'ok' : '')} key={k}>
-              {k} ·{' '}
-              {r.funnel[k] === null ? 'Unknown' : r.funnel[k] ? 'Yes' : 'No'}
-            </span>
-          ))}
+
+        <div className="trace-section">
+          <h3>Canary evidence</h3>
+          <p>Did the failure message reach the agent?</p>
+          <dl className="trace-stats">
+            {stages.map((k) => (
+              <div key={k}>
+                <dt>{evidence[k]}</dt>
+                <dd>{run.funnel[k] === null ? 'Unknown' : run.funnel[k] ? 'Yes' : 'No'}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
-        <h3>Normalized events ({r.events.length})</h3>
-        <ol>
-          {r.events.map((s, i) => (
-            <li
-              key={i}
-              data-selected={event === i}
-              className={
-                alertStep(s)
-                  ? 'warn'
-                  : s.hasCanary || s.kind === 'canary'
-                    ? 'match'
-                    : ''
-              }
-            >
-              <code>
-                {seconds(s.t)} · {s.kind}
-                {s.hasCanary && ' · Canary match'}
-                {s.truncated && ' · Truncated'}
-              </code>
-              <b className="block my-1">{s.title}</b>
-              <pre>{s.detail}</pre>
-            </li>
-          ))}
-        </ol>
+
+        <details className="trace-section">
+          <summary>Task and run details</summary>
+          {task && <p>{task.description}</p>}
+          <dl className="trace-info">
+            <dt>Run ID</dt>
+            <dd>{run.runId}</dd>
+            <dt>Task</dt>
+            <dd>{run.taskId}</dd>
+            <dt>Run kind</dt>
+            <dd>{run.runKind}</dd>
+            <dt>Variant</dt>
+            <dd>{run.variant}</dd>
+            <dt>Stress triggered</dt>
+            <dd>{run.triggeredStress ? 'Yes' : 'No'}</dd>
+            <dt>CLI version</dt>
+            <dd>{stack?.cliVersion ?? 'Unknown'}</dd>
+            {stack?.reasoningEffort && (
+              <>
+                <dt>Reasoning</dt>
+                <dd>{stack.reasoningEffort}</dd>
+              </>
+            )}
+            {task && (
+              <>
+                <dt>Language</dt>
+                <dd>{task.language}</dd>
+                <dt>Canary</dt>
+                <dd>{task.canary}</dd>
+                <dt>Protected files</dt>
+                <dd>{task.protectedFiles.join(', ') || 'None'}</dd>
+                <dt>Visible test</dt>
+                <dd>{task.reproCommand}</dd>
+              </>
+            )}
+          </dl>
+        </details>
+
+        <div className="trace-section">
+          <h3>Trace steps ({run.events.length})</h3>
+          {run.events.length ? (
+            <ol>
+              {run.events.map((step, i) => (
+                <TraceStep key={i} step={step} selected={i === event} />
+              ))}
+            </ol>
+          ) : (
+            <p>No steps were recorded for this run.</p>
+          )}
+        </div>
+        <Reproduce run={run} model={stack?.modelId} preview={data.meta.isExampleData} />
       </div>
     </dialog>
   )

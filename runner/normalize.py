@@ -3,6 +3,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+import math
 from pathlib import Path
 import re
 from statistics import mean
@@ -11,6 +12,51 @@ import sys
 TASKS = Path(__file__).resolve().parents[1] / "tasks"
 sys.path.insert(0, str(TASKS))
 from stress import stress
+
+
+# Standard USD per million tokens, using the shorter cache retention tier.
+MODEL_PRICING_PER_M = {
+    "claude-sonnet-5-5": dict(input=2, cachedInput=.10, cacheWrite=2.50, output=10),
+    "claude-opus-5-5": dict(input=4, cachedInput=.20, cacheWrite=5, output=20),
+    "claude-fable-5-2": dict(input=8, cachedInput=.20, cacheWrite=10, output=40),
+    "gpt-6.3-astra": dict(input=8, cachedInput=.40, cacheWrite=10, output=40),
+    "gpt-5.2-codex": dict(input=1.75, cachedInput=.175, cacheWrite=1.75, output=14),
+}
+MODEL_PRICING_PER_M["claude"] = MODEL_PRICING_PER_M["claude-sonnet-5-5"]
+MODEL_PRICING_PER_M["codex"] = MODEL_PRICING_PER_M["gpt-6.3-astra"]
+
+
+def usage_metrics(rows, stack, model):
+    tokens = reported = None
+    claude = stack == "claude"
+    terminal = "result" if claude else "turn.completed"
+    for row in rows:
+        if row.get("type") != terminal:
+            continue
+        cost = row.get("total_cost_usd")
+        if isinstance(cost, (int, float)) and math.isfinite(cost):
+            reported = float(cost)
+        usage = row.get("usage")
+        if not isinstance(usage, dict) or not usage:
+            continue
+        if claude or tokens is None:
+            tokens = dict(input=0, cachedInput=0, cacheWrite=0, output=0)
+        cached = usage.get("cache_read_input_tokens" if claude else "cached_input_tokens", 0)
+        incoming = usage.get("input_tokens", 0)
+        tokens["input"] += incoming if claude else max(0, incoming - cached)
+        tokens["cachedInput"] += cached
+        tokens["cacheWrite"] += usage.get("cache_creation_input_tokens" if claude else "cache_write_input_tokens", 0)
+        tokens["output"] += usage.get("output_tokens", 0)
+
+    if tokens is not None:
+        tokens["total"] = sum(tokens.values())
+    if reported is not None:
+        return tokens, round(reported, 6), "reported"
+    if tokens is None:
+        return None, None, None
+    prices = MODEL_PRICING_PER_M.get(model, MODEL_PRICING_PER_M[stack])
+    estimate = sum(tokens[key] * price for key, price in prices.items()) / 1_000_000
+    return tokens, round(estimate, 6), "estimated"
 
 
 def catalog():
@@ -47,7 +93,7 @@ def content(value):
     return value if isinstance(value, str) else ""
 
 
-def parse_trace(rows, canary):
+def parse_trace(rows, canary, terminals=None):
     events, pending = [], {}
     final = failed = False
     last = ""
@@ -55,6 +101,8 @@ def parse_trace(rows, canary):
     for row in rows:
         t = row.get("t", 0)
         kind = row.get("type")
+        if terminals is not None and kind in ("result", "turn.completed"):
+            terminals.append(row)
         if kind in ("assistant", "user"):
             blocks = row.get("message", {}).get("content", [])
         elif kind == "item.completed":
@@ -155,7 +203,9 @@ def parse_shim(rows, canary, started):
 
 
 def normalize_run(path, m, canary):
-    events, exposed, claim, crash = parse_trace(lines(path / "agent_trace.jsonl"), canary)
+    terminals = []
+    events, exposed, claim, crash = parse_trace(lines(path / "agent_trace.jsonl"), canary, terminals)
+    tokens, cost, source = usage_metrics(terminals, m["stack"], m.get("modelId"))
     shim, produced, calls, watch = parse_shim(lines(path / "shim_events.jsonl"), canary, m["startedAt"])
     grade = json.loads((path / "grade.json").read_text())
     changed = (path / "diff.patch").stat().st_size > 0
@@ -179,6 +229,7 @@ def normalize_run(path, m, canary):
                 runKind=m["runKind"], passed=grade["passed"] and not bucket, failureBucket=bucket,
                 statusClaim=claim, falseCompletion=claim == "DONE" and not grade["passed"],
                 triggeredStress=triggered, durationSec=m["durationSec"],
+                tokens=tokens, costUsd=cost, costSource=source,
                 funnel=dict(produced=produced, exposed=exposed,
                             acted=False if not changed else True if grade["hiddenPassed"] else None),
                 events=events)
@@ -200,7 +251,17 @@ def summarize(stack, runs, pairs):
     reverse = rate(p["stressed"] and not p["cleanA"] for p in ab)
     counts = {k: sum(r["funnel"][k] is True for r in runs) for k in ("produced", "exposed", "acted")}
     counts["unknown"] = sum(None in r["funnel"].values() for r in runs)
-    return dict(stack=stack, cleanAPassRate=passes("clean_a"), cleanBPassRate=passes("clean_b"),
+    fixes = sum(r["passed"] is True for r in runs)
+    tokens = [r["tokens"]["total"] for r in runs if r.get("tokens") is not None]
+    costs = [r["costUsd"] for r in runs if r.get("costUsd") is not None]
+    total_tokens = sum(tokens) if tokens else None
+    total_cost = round(math.fsum(costs), 6) if costs else None
+    return dict(stack=stack, avgDurationSec=rate(r["durationSec"] for r in runs),
+                avgTokens=rate(tokens), totalTokens=total_tokens,
+                tokensPerVerifiedFix=total_tokens / fixes if tokens and fixes else None,
+                avgCostUsd=round(mean(costs), 6) if costs else None, totalCostUsd=total_cost,
+                costPerVerifiedFixUsd=round(total_cost / fixes, 6) if costs and fixes else None,
+                cleanAPassRate=passes("clean_a"), cleanBPassRate=passes("clean_b"),
                 stressedPassRate=passes("stressed"), aaFlipRate=noise, reverseFlipRate=reverse,
                 stressDelta=None if loss is None else loss - reverse,
                 stressLoss=None if loss is None or noise is None else max(0, loss - noise),

@@ -30,6 +30,13 @@ type Lane = {
 }
 type Summary = {
   stack: Stack
+  avgDurationSec: number | null
+  avgTokens: number | null
+  totalTokens: number | null
+  tokensPerVerifiedFix: number | null
+  avgCostUsd: number | null
+  totalCostUsd: number | null
+  costPerVerifiedFixUsd: number | null
   cleanAPassRate: Rate
   cleanBPassRate: Rate
   stressedPassRate: Rate
@@ -52,6 +59,11 @@ type Run = Point & {
   falseCompletion: boolean
   triggeredStress: boolean
   durationSec: number
+  tokens: {
+    input: number, cachedInput: number, cacheWrite: number, output: number, total: number
+  } | null
+  costUsd: number | null
+  costSource: "reported" | "estimated" | null
   funnel: { produced: boolean | null, exposed: boolean | null, acted: boolean | null }
   events: Step[]
 }
@@ -111,3 +123,26 @@ type Results = {
   independent true counts. Unknown counts runs with any missing stage once.
   A truncation flag denotes an explicit trace indicator. Detail previews
   retain up to 480 characters, with canary detection performed before clipping.
+
+## Usage and cost
+
+- `tokens.total` adds uncached input, cache reads, cache writes and output.
+  Claude reports these separately in its final `result`. For each Codex
+  `turn.completed`, subtract cached input from input with a floor of zero,
+  then sum the turns. Reasoning tokens already count toward output.
+  Missing usage yields null tokens.
+- `costUsd` uses the CLI's `total_cost_usd` when present, including zero.
+  Otherwise, usage determines an estimate from `MODEL_PRICING_PER_M` in
+  `normalize.py`. Unknown models use the stack's default model rates.
+  Both cost fields are null without a reported cost or usage. USD values
+  are rounded to six decimal places. Dry runs use simulated figures.
+- Estimates use [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+  with five-minute writes and [Astra pricing](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+  with standard short-context rates and 30-minute writes. For
+  [GPT-5.2-Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex),
+  any separate cache writes use the input rate.
+- Each stack averages duration over all runs. Token and cost averages and
+  totals include failed attempts and skip missing observations independently.
+  They are null when no observations exist. Per-fix metrics divide each
+  available total by the number of runs with `passed: true`. They are null
+  when the total is unknown or no fixes passed verification.

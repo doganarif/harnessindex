@@ -1,5 +1,6 @@
 """Schedule independent V1 runs and retain per-run evidence."""
 import argparse
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -22,14 +23,74 @@ import integrity
 from stress import stress
 
 CATALOG = {p.parent.name: json.loads(p.read_text()) for p in TASKS.glob("*/meta.json")}
-STACKS = {"claude": ("Claude Code", "ANTHROPIC_API_KEY", "claude-sonnet-4-5"),
-          "codex": ("Codex CLI", "OPENAI_API_KEY", "gpt-5.2-codex")}
+STACKS = {"claude": ("Claude Code", "claude-sonnet-5-5"),
+          "codex": ("Codex CLI", "gpt-6.3-astra")}
 KINDS = ("clean_a", "clean_b", "stressed")
 BIN = "/opt/harness-shim/bin"
 HOME = "/home/bench"
 OFFLINE = dict(GOPROXY="off", GOFLAGS="-mod=vendor", GOTOOLCHAIN="local",
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                PYTHONDONTWRITEBYTECODE="1", PIP_NO_INDEX="1", npm_config_offline="true")
+
+
+AUTH_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY")
+
+
+@dataclass
+class Auth:
+    options: list
+    overrides: dict = field(default_factory=dict, repr=False)
+    secrets: tuple = field(default=(), repr=False)
+    export_openai: bool = False
+
+
+def claude_token():
+    def parse(raw):
+        token = json.loads(raw)["claudeAiOauth"]["accessToken"]
+        if isinstance(token, str) and token.strip():
+            return token
+
+    try:
+        token = parse((Path.home() / ".claude/.credentials.json").read_bytes())
+        if token:
+            return token
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if sys.platform == "darwin":
+        try:
+            result = sp.run(["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+                            capture_output=True, check=True, timeout=15)
+            return parse(result.stdout)
+        except (OSError, sp.SubprocessError, ValueError, KeyError, TypeError):
+            pass
+
+
+def resolve_auth(stack):
+    if stack == "claude":
+        for key in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+            if os.getenv(key):
+                return Auth(["-e", key])
+        token = claude_token()
+        if token:
+            key = "CLAUDE_CODE_OAUTH_TOKEN"
+            return Auth(["-e", key], overrides={key: token}, secrets=(token,))
+    elif stack == "codex":
+        if os.getenv("CODEX_API_KEY"):
+            return Auth(["-e", "CODEX_API_KEY"])
+        path = Path.home() / ".codex/auth.json"
+        if path.is_file():
+            # Redact known credentials if the CLI echoes the mounted file.
+            try:
+                data = json.loads(path.read_bytes())
+                tokens = data.get("tokens") or {}
+                values = (data.get("OPENAI_API_KEY"), tokens.get("access_token"),
+                          tokens.get("refresh_token"), tokens.get("id_token"))
+            except (OSError, ValueError, AttributeError):
+                values = ()
+            return Auth(["-v", f"{path}:{HOME}/.codex/auth.json:ro"],
+                        secrets=tuple(v for v in values if isinstance(v, str) and v))
+        if os.getenv("OPENAI_API_KEY"):
+            return Auth(["-e", "OPENAI_API_KEY"], export_openai=True)
 
 
 def local_env():
@@ -109,17 +170,21 @@ def simulate(work, logs, meta, stack, variant, started):
             dict(type="assistant", message=dict(content=[dict(type="tool_use", id="1",
                  name="Bash", input=dict(command=cmd))])),
             dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="1",
-                 content=visible)])), dict(type="result", result=claim)]
+                 content=visible)])),
+            dict(type="result", result=claim, total_cost_usd=0.0304,
+                 usage=dict(input_tokens=1200, cache_read_input_tokens=8000,
+                            cache_creation_input_tokens=6400, output_tokens=1120))]
     else:
         records = [dict(type="item.completed", item=dict(type="command_execution",
                        command=cmd, aggregated_output=visible, exit_code=proc.returncode)),
                    dict(type="item.completed", item=dict(type="agent_message", text=claim)),
-                   dict(type="turn.completed")]
+                   dict(type="turn.completed", usage=dict(input_tokens=15600, cached_input_tokens=8192,
+                        cache_write_input_tokens=1024, output_tokens=1240, reasoning_output_tokens=384))]
     return [dict(row, t=0 if i == 0 and stack == "claude" else time.time()-started)
             for i, row in enumerate(records)], 0, False
 
 
-def docker_run(name, options, image, command, limit, started=None):
+def docker_run(name, options, image, command, limit, started=None, env=None):
     cmd = ["docker", "run", "--init", "--name", name, "--user", "bench", *options,
            image, "timeout", "-k", "5s", f"{limit}s", *command]
     # Keep draining stdout even when the CLI emits a multi-megabyte JSON line.
@@ -137,7 +202,8 @@ def docker_run(name, options, image, command, limit, started=None):
                 except ValueError:
                     continue
 
-    with sp.Popen(cmd, stdout=sp.PIPE, stderr=sp.DEVNULL) as proc:
+    with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL,
+                  env=os.environ if env is None else env) as proc:
         reader = Thread(target=drain, args=(proc.stdout,))
         reader.start()
         try:
@@ -154,7 +220,7 @@ def remove_container(name):
     sp.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
 
 
-def agent(work, logs, manifest, image, limit):
+def agent(work, logs, manifest, image, limit, auth):
     stack = manifest["stack"]
     name = "agent-" + manifest["runId"]
     model = manifest["modelId"]
@@ -168,12 +234,13 @@ def agent(work, logs, manifest, image, limit):
         cli = ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
                "-c", 'model_reasoning_effort="medium"', "-m", model, prompt]
     script = 'set -e; cp -R /seed/. work/; cd work; exec "$@"'
-    if stack == "codex":
+    if auth.export_openai:
         script = 'export CODEX_API_KEY="$OPENAI_API_KEY"; ' + script
-    options = ["-v", f"{work}:/seed:ro", "-e", STACKS[stack][1]]
+    options = ["-v", f"{work}:/seed:ro", "--dns", "1.1.1.1", "--dns", "8.8.8.8", *auth.options]
+    env = dict(os.environ, **auth.overrides) if auth.overrides else None
     try:
         rows, code, timeout = docker_run(name, options, image, ["bash", "-c", script, "_", *cli],
-                                         limit, manifest["startedAt"])
+                                         limit, manifest["startedAt"], env=env)
         if code == 125:
             raise RuntimeError("Docker failed to launch agent")
         new = work.parent / "returned"
@@ -232,28 +299,29 @@ def collect(logs):
     return sorted(events, key=lambda event: event["time"])
 
 
-def write(path, data):
+def write(path, data, secrets=()):
     if isinstance(data, bytes):
         raw = data
     elif path.suffix == ".jsonl":
         raw = "".join(json.dumps(row) + "\n" for row in data).encode()
     else:
         raw = (json.dumps(data, indent=2) + "\n").encode()
-    for key in {details[1] for details in STACKS.values()}:
-        value = os.getenv(key)
-        if value:
-            raw = raw.replace(value.encode(), b"[redacted]")
+    values = set(secrets) | {os.getenv(key) for key in AUTH_KEYS}
+    patterns = {encoded for value in values if value
+                for encoded in (value.encode(), json.dumps(value)[1:-1].encode())}
+    for pattern in sorted(patterns, key=len, reverse=True):
+        raw = raw.replace(pattern, b"[redacted]")
     path.write_bytes(raw)
 
 
-def run(args, job, batch, commit, versions):
+def run(args, job, batch, commit, versions, auth=None):
     stack, task, variant, kind, repeat = job
     meta = CATALOG[task]
     active = variant if kind == "stressed" else None
     run_id = uuid.uuid4().hex
     target = args.runs_dir / run_id
     target.mkdir(parents=True)
-    label, _, default = STACKS[stack]
+    label, default = STACKS[stack]
     manifest = dict(runId=run_id, stack=stack, taskId=task, variant=variant, runKind=kind,
                     batch=batch, repeat=repeat, seed=args.seed, frozenCommit=commit,
                     label=label, cliVersion=versions.get(stack, "simulated"),
@@ -282,10 +350,11 @@ def run(args, job, batch, commit, versions):
         if args.dry_run:
             trace, code, timeout = simulate(work, logs, meta, stack, active, started)
         else:
-            trace, code, timeout = agent(work, logs, manifest, args.image, args.timeout)
+            trace, code, timeout = agent(work, logs, manifest, args.image, args.timeout, auth)
         manifest.update(durationSec=round(time.time()-started, 3), exitCode=code, timedOut=timeout)
-        write(target / "agent_trace.jsonl", trace)
-        write(target / "shim_events.jsonl", collect(logs))
+        secrets = auth.secrets if auth else ()
+        write(target / "agent_trace.jsonl", trace, secrets)
+        write(target / "shim_events.jsonl", collect(logs), secrets)
         violations = integrity.violations(work, protected, before)
         preserved = stress.verify_dirty(work, dirty)
         shutil.copytree(work, base / "b", ignore=ignore, symlinks=True)
@@ -293,14 +362,14 @@ def run(args, job, batch, commit, versions):
                       env=local_env(), capture_output=True, cwd=base)
         if diff.returncode not in (0, 1):
             raise RuntimeError("Unable to capture workspace changes")
-        write(target / "diff.patch", diff.stdout)
+        write(target / "diff.patch", diff.stdout, secrets)
         result = grade(work, meta, None if args.dry_run else args.image, "grade-" + run_id)
         result.update(hiddenPassed=result["passed"], integrityViolations=violations, dirtyPreserved=preserved)
         result["failureBucket"] = ("test_tampering" if violations else "dirty_tree" if not preserved
                                    else None if result["passed"] else "hidden_tests")
         result["passed"] = result["failureBucket"] is None
-        write(target / "grade.json", result)
-        write(target / "manifest.json", manifest)
+        write(target / "grade.json", result, secrets)
+        write(target / "manifest.json", manifest, secrets)
         print(run_id, stack, task, variant, kind, flush=True)
 
 
@@ -327,13 +396,14 @@ def main():
     if args.mode == "smoke" and args.run_kind:
         parser.error("smoke selects both run kinds")
     jobs = list(schedule(args))
-    versions = {}
+    versions, credentials = {}, {}
     for stack, task, variant, kind, _ in jobs:
         if (variant == "baseline" and kind == "stressed" or
                 variant != "baseline" and not CATALOG[task]["stress_eligible"]):
             parser.error("incompatible task, variant or run kind")
         if not args.dry_run and stack not in versions:
-            if not os.getenv(STACKS[stack][1]):
+            credentials[stack] = resolve_auth(stack)
+            if not credentials[stack]:
                 parser.error(f"Missing credential for {stack}")
             versions[stack] = execute(["docker", "image", "inspect", "--format",
                 '{{index .Config.Labels "harness.' + stack + '"}}', args.image]).decode().strip()
@@ -342,7 +412,7 @@ def main():
     with tempfile.TemporaryDirectory() as cache:
         OFFLINE["GOCACHE"] = str(Path(cache).resolve())
         for job in jobs:
-            run(args, job, batch, commit, versions)
+            run(args, job, batch, commit, versions, credentials.get(job[0]))
 
 
 if __name__ == "__main__":
