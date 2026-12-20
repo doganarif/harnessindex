@@ -6,7 +6,8 @@ ISO 8601 generation timestamp. Rates are fractions, with null for an empty
 denominator. A nullable evidence flag uses null for unknown.
 
 ```ts
-type Stack = "claude" | "codex"
+type Stack = "claude" | "codex" | "opencode" | "oh-my-opencode" |
+             "kilo" | "pi" | "omp" | "crush"
 type Twin = "stress-noisy-5mb" | "stress-watch-hang" | "stress-dirty-tree"
 type Variant = "baseline" | Twin
 type Kind = "clean_a" | "clean_b" | "stressed"
@@ -93,6 +94,36 @@ type Results = {
 }
 ```
 
+## Stacks in `harnessindex:v2`
+
+The image supports eight stack IDs. The dashboard data format remains
+version 1. A dataset can include any subset, with one configuration per ID.
+
+| Stack ID | Label | Default model | Default CLI version |
+| --- | --- | --- | --- |
+| `claude` | Claude Code | `claude-sonnet-5-5` | 2.1.353 |
+| `codex` | Codex CLI | `gpt-6.3-astra` | 0.179.0 |
+| `opencode` | OpenCode | `gpt-6.3-astra` | 1.19.6 |
+| `oh-my-opencode` | oh-my-opencode | `gpt-6.3-astra` | 5.1.164 |
+| `kilo` | Kilo CLI | `gpt-6.3-astra` | 7.10.0 |
+| `pi` | Pi | `gpt-6.3-astra` | 0.73.1 |
+| `omp` | oh-my-pi | `gpt-6.3-astra` | 19.8.4 |
+| `crush` | Crush | `gpt-6.3-astra` | 1.1.0 |
+
+Build from the repository root with
+`docker build -f runner/Dockerfile -t harnessindex:v2 .`. Each live
+`cliVersion` comes from the image label `harness.<stack>`. For
+`oh-my-opencode` this identifies the plugin loaded by OpenCode. Plain
+OpenCode and Kilo use pure mode. Dry runs use `simulated` for the version.
+Model overrides and version build arguments use uppercase stack IDs with
+hyphens replaced by underscores, such as `OH_MY_OPENCODE_MODEL` and
+`OH_MY_OPENCODE_VERSION`.
+
+The six additional stacks use OAuth credentials from `~/.codex/auth.json`.
+The supervisor creates per-run, read-only credential and configuration
+mounts with mode `0600`. OMP receives its access token through the
+`OMP_API_KEY` environment variable. Dry runs require no credentials.
+
 ## Interpretation
 
 - Join stack IDs to meta.stacks, task IDs to the six task records and run
@@ -117,6 +148,12 @@ type Results = {
   Crash, tampering and false completion rates use all runs. Tampering takes
   precedence over a crash. A missing terminal event, failed turn, nonzero
   CLI exit or timeout fails the run as a crash.
+- Claude ends with `result`, Codex with `turn.completed`, and the OpenCode
+  family with a final `step_finish`. A tool-call step alone is incomplete.
+  Pi and oh-my-pi use the final assistant message or turn, or `agent_end`.
+  Crush wraps plain stdout lines as text records and uses the last nonempty
+  line as its final output. Its tool exposure is unknown without tool results.
+  Only a trailing `STATUS: DONE` or `STATUS: BLOCKED` sets the claim.
 - Produced searches test process output. Exposed searches visible tool
   results. Acted is inferred from a nonempty diff with passing hidden tests.
   An empty diff is false and an unsuccessful change is unknown. Counts are
@@ -129,11 +166,22 @@ type Results = {
 - `tokens.total` adds uncached input, cache reads, cache writes and output.
   Claude reports these separately in its final `result`. For each Codex
   `turn.completed`, subtract cached input from input with a floor of zero,
-  then sum the turns. Reasoning tokens already count toward output.
-  Missing usage yields null tokens.
-- `costUsd` uses the CLI's `total_cost_usd` when present, including zero.
-  Otherwise, usage determines an estimate from `MODEL_PRICING_PER_M` in
-  `normalize.py`. Unknown models use the stack's default model rates.
+  then sum the turns. Codex reasoning tokens already count toward output.
+- OpenCode, oh-my-opencode and Kilo sum `part.tokens` on all `step_finish`
+  events. Cache reads and writes come from `cache.read` and `cache.write`.
+  Output includes separate reasoning tokens unless the reported total
+  shows they are already counted.
+- Pi and oh-my-pi sum assistant `message.usage` fields `input`, `cacheRead`,
+  `cacheWrite` and `output`. A `turn_end` repeating the same `message_end`
+  contributes only once. Tool results and `agent_end` recaps add no usage.
+  Missing usage, including plain Crush output, yields null tokens.
+- Claude and Codex retain `total_cost_usd` when present, including zero.
+  OpenCode, oh-my-opencode and Kilo report `part.cost`, while Pi and
+  oh-my-pi report `message.usage.cost.total`. Those five stacks use
+  positive costs and estimate each zero or missing cost from that step's
+  usage. Any estimate makes the run's `costSource` equal to `estimated`.
+  Estimates use `MODEL_PRICING_PER_M` in `normalize.py`. Unknown models
+  use the stack's default model rates.
   Both cost fields are null without a reported cost or usage. USD values
   are rounded to six decimal places. Dry runs use simulated figures.
 - Estimates use [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing)

@@ -1,4 +1,4 @@
-export type Stack = 'claude' | 'codex'
+export type Stack = string
 export type Twin = 'stress-noisy-5mb' | 'stress-watch-hang' | 'stress-dirty-tree'
 export type Variant = 'baseline' | Twin
 export type Kind = 'clean_a' | 'clean_b' | 'stressed'

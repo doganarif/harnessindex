@@ -158,3 +158,27 @@ export async function loadResults(): Promise<Results> {
     throw Error('Invalid run references or trace data.')
   return d
 }
+
+// Use the same order and the same missing-summary fallback in every comparison.
+export function rankedRows(data: Results) {
+  return data.meta.stacks
+    .map((stack) => {
+      const runs = data.runs.filter((r) => r.stack === stack.id)
+      const stats =
+        data.summary.find((s) => s.stack === stack.id) ??
+        summarize(
+          data.slopeSeries.filter((p) => p.stack === stack.id),
+          runs,
+        )
+      return { ...stack, runs, stats }
+    })
+    .sort(
+      (a, b) =>
+        (b.stats.stressedPassRate ?? -1) - (a.stats.stressedPassRate ?? -1) ||
+        (a.stats.costPerVerifiedFixUsd ?? Infinity) -
+          (b.stats.costPerVerifiedFixUsd ?? Infinity) ||
+        a.label.localeCompare(b.label, 'en'),
+    )
+}
+
+export type Rows = ReturnType<typeof rankedRows>

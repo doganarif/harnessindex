@@ -1,6 +1,7 @@
 import { kinds, label, seconds, variants, type Props } from './data'
 import { Chart, Mark, Plot } from './plot'
 import type { Lane, Run } from './schema'
+import { stackColor } from './series'
 import { colors as c } from './ui'
 
 function highlights({ steps, testsFinishedAtSec }: Lane, run: Run) {
@@ -122,7 +123,7 @@ export function Timeline({ data, inspect }: Props) {
                         <circle
                           cx="8"
                           r="5.5"
-                          fill={warning ? c.red : c[run.stack]}
+                          fill={warning ? c.red : stackColor(run.stack)}
                           stroke="white"
                           strokeWidth="2"
                         />

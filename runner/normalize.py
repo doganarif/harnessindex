@@ -13,6 +13,9 @@ TASKS = Path(__file__).resolve().parents[1] / "tasks"
 sys.path.insert(0, str(TASKS))
 from stress import stress
 
+OPENCODE_STACKS = ("opencode", "oh-my-opencode", "kilo")
+PI_STACKS = ("pi", "omp")
+STACK_IDS = ("claude", "codex", *OPENCODE_STACKS, *PI_STACKS, "crush")
 
 # Standard USD per million tokens, using the shorter cache retention tier.
 MODEL_PRICING_PER_M = {
@@ -22,11 +25,84 @@ MODEL_PRICING_PER_M = {
     "gpt-6.3-astra": dict(input=8, cachedInput=.40, cacheWrite=10, output=40),
     "gpt-5.2-codex": dict(input=1.75, cachedInput=.175, cacheWrite=1.75, output=14),
 }
-MODEL_PRICING_PER_M["claude"] = MODEL_PRICING_PER_M["claude-sonnet-5-5"]
-MODEL_PRICING_PER_M["codex"] = MODEL_PRICING_PER_M["gpt-6.3-astra"]
+for stack_id in STACK_IDS:
+    default_model = "claude-sonnet-5-5" if stack_id == "claude" else "gpt-6.3-astra"
+    MODEL_PRICING_PER_M[stack_id] = MODEL_PRICING_PER_M[default_model]
+
+
+def distinct_messages(rows):
+    """Prefer Pi's assistant message over the sometimes shorter turn recap."""
+    saw_assistant = False
+    for row in rows:
+        kind = row.get("type")
+        if kind == "turn_start":
+            saw_assistant = False
+        elif kind == "message_end" and (row.get("message") or {}).get("role") == "assistant":
+            saw_assistant = True
+        elif kind == "turn_end":
+            repeated, saw_assistant = saw_assistant, False
+            if repeated:
+                continue
+        yield row
+
+
+def estimate_cost(tokens, prices):
+    return sum(tokens[key] * price for key, price in prices.items()) / 1_000_000
+
+
+def step_metrics(rows, stack, prices):
+    tokens = None
+    costs = []
+    estimated = False
+    for row in distinct_messages(rows):
+        kind = row.get("type")
+        counts = None
+        if stack in OPENCODE_STACKS and kind == "step_finish":
+            part = row.get("part") or {}
+            cost = part.get("cost")
+            usage = part.get("tokens")
+            if isinstance(usage, dict) and usage:
+                cache = usage.get("cache") or {}
+                counts = dict(input=usage.get("input") or 0, cachedInput=cache.get("read") or 0,
+                              cacheWrite=cache.get("write") or 0, output=usage.get("output") or 0)
+                # Some providers already include reasoning in their output total.
+                if usage.get("total") != sum(counts.values()):
+                    counts["output"] += usage.get("reasoning") or 0
+        elif stack in PI_STACKS and kind in ("message_end", "turn_end"):
+            message = row.get("message") or {}
+            usage = message.get("usage")
+            if message.get("role") != "assistant" or not isinstance(usage, dict) or not usage:
+                continue
+            cost = usage.get("cost")
+            if isinstance(cost, dict):
+                cost = cost.get("total")
+            counts = dict(input=usage.get("input") or 0, cachedInput=usage.get("cacheRead") or 0,
+                          cacheWrite=usage.get("cacheWrite") or 0, output=usage.get("output") or 0)
+        else:
+            continue
+        if counts:
+            if tokens is None:
+                tokens = dict.fromkeys(counts, 0)
+            for key, value in counts.items():
+                tokens[key] += value
+        if isinstance(cost, (int, float)) and math.isfinite(cost) and cost > 0:
+            costs.append(cost)
+        elif counts:
+            costs.append(estimate_cost(counts, prices))
+            estimated = True
+    if tokens is not None:
+        tokens["total"] = sum(tokens.values())
+    if not costs:
+        return None, None, None
+    return tokens, round(math.fsum(costs), 6), "estimated" if estimated else "reported"
 
 
 def usage_metrics(rows, stack, model):
+    if stack == "crush":
+        return None, None, None
+    prices = MODEL_PRICING_PER_M.get(model, MODEL_PRICING_PER_M[stack])
+    if stack in OPENCODE_STACKS or stack in PI_STACKS:
+        return step_metrics(rows, stack, prices)
     tokens = reported = None
     claude = stack == "claude"
     terminal = "result" if claude else "turn.completed"
@@ -54,9 +130,7 @@ def usage_metrics(rows, stack, model):
         return tokens, round(reported, 6), "reported"
     if tokens is None:
         return None, None, None
-    prices = MODEL_PRICING_PER_M.get(model, MODEL_PRICING_PER_M[stack])
-    estimate = sum(tokens[key] * price for key, price in prices.items()) / 1_000_000
-    return tokens, round(estimate, 6), "estimated"
+    return tokens, round(estimate_cost(tokens, prices), 6), "estimated"
 
 
 def catalog():
@@ -70,16 +144,18 @@ def catalog():
     return tasks
 
 
-def lines(path):
+def lines(path, plaintext=False):
     if path.exists():
-        with path.open() as stream:
+        with path.open(errors="replace") as stream:
             for line in stream:
                 try:
                     row = json.loads(line)
-                    if isinstance(row, dict):
-                        yield row
                 except ValueError:
-                    continue  # A killed command may end with a partial record.
+                    row = None  # A killed command may end with a partial record.
+                if isinstance(row, dict):
+                    yield row
+                elif plaintext and line.strip():
+                    yield dict(type="text", text=line.rstrip("\r\n"))
 
 
 def event(t, kind, title, detail="", hit=False, truncated=False):
@@ -93,51 +169,113 @@ def content(value):
     return value if isinstance(value, str) else ""
 
 
-def parse_trace(rows, canary, terminals=None):
-    events, pending = [], {}
-    final = failed = False
-    last = ""
-    exposed = None
-    for row in rows:
+def opencode_tool(part):
+    """Split a completed OpenCode tool event into its call and visible result."""
+    state = part.get("state") or {}
+    ident = part.get("callID") or part.get("id")
+    yield dict(type="tool_use", id=ident, name=part.get("tool") or "Tool", input=state.get("input") or {})
+    output = state.get("output", state.get("error"))
+    if output is not None:
+        truncated = state.get("truncated") or (state.get("metadata") or {}).get("truncated")
+        yield dict(type="tool_result", tool_use_id=ident, content=output, truncated=truncated)
+
+
+def trace_blocks(rows, terminals, stack):
+    """Expand native records into timestamped blocks, keeping only usage rows for costing."""
+    finish = None
+    failed = False
+    for row in distinct_messages(rows):
         t = row.get("t", 0)
         kind = row.get("type")
-        if terminals is not None and kind in ("result", "turn.completed"):
+        if terminals is not None and kind in ("result", "turn.completed", "step_finish"):
             terminals.append(row)
         if kind in ("assistant", "user"):
             blocks = row.get("message", {}).get("content", [])
         elif kind == "item.completed":
             blocks = [row["item"]]
+        elif kind in ("tool_use", "tool") and "part" in row:
+            blocks = opencode_tool(row["part"])
+        elif kind == "text":
+            text = (row.get("part") or row).get("text", "")
+            if stack == "crush" or stack is None and "part" not in row:
+                text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+                if not text.strip():
+                    continue
+                finish = t, "stdout"
+            blocks = [dict(type="text", text=text)]
+        elif kind in ("step_start", "turn_start"):
+            finish = None
+            continue
+        elif kind == "step_finish":
+            reason = (row.get("part") or {}).get("reason")
+            finish = None if reason == "tool-calls" else (t, kind)
+            failed = failed or reason == "error"
+            continue
+        elif kind in ("message_end", "turn_end"):
+            message = row.get("message") or {}
+            if message.get("role") == "toolResult":
+                blocks = [dict(type="tool_result", tool_use_id=message.get("toolCallId"),
+                               content=message.get("content"))]
+            elif message.get("role") == "assistant":
+                if terminals is not None:
+                    terminals.append(dict(type="message_end", message=message))
+                reason = message.get("stopReason")
+                finish = None if reason == "toolUse" else (t, kind)
+                failed = failed or reason in ("error", "aborted")
+                blocks = message.get("content") or []
+            else:
+                continue
+        elif kind == "agent_end":
+            finish = t, kind
+            continue
+        elif kind == "error":
+            failed = True
+            continue
         else:
             blocks = [row]
         for block in blocks:
             if not isinstance(block, dict):
                 continue
-            typ = block.get("type")
-            if typ == "tool_use":
-                cmd = block.get("input", {}).get("command") or block.get("name", "Tool")
-                pending[block["id"]] = cmd
-                events.append(event(t, "tool_use", cmd))
-            elif typ in ("tool_result", "command_execution"):
-                cmd = (block.get("command") if typ == "command_execution"
-                       else pending.pop(block.get("tool_use_id"), "Unmatched tool"))
-                value = block.get("aggregated_output", block.get("content"))
-                output = content(value)
-                hit = canary in output
-                if value is not None:
-                    exposed = bool(exposed or hit)
-                cut = bool(block.get("truncated") or re.search(
-                    r"output truncated|truncated \d+|\[truncated|chars omitted|lines omitted", output, re.I))
-                events.append(event(t, "tool_result", cmd or "Command", output, hit, cut))
-            elif typ in ("text", "agent_message") and kind != "user":
-                last = block.get("text", "")
-                events.append(event(t, "message", "Assistant", last))
-            elif typ == "compact_boundary" or block.get("subtype") == "compact_boundary":
-                events.append(event(t, "compact_boundary", "Context compacted"))
-            elif typ in ("result", "turn.completed", "turn.failed"):
-                final = True
-                failed = typ == "turn.failed" or bool(block.get("is_error"))
-                last = block.get("result") or last
-                events.append(event(t, "final", typ, last))
+            if kind == "user" and block.get("type") in ("text", "agent_message"):
+                continue
+            yield t, block
+    if finish:
+        yield finish[0], dict(type="result", title=finish[1], is_error=failed)
+
+
+def parse_trace(rows, canary, terminals=None, stack=None):
+    events, pending = [], {}
+    final = failed = False
+    last = ""
+    exposed = None
+    for t, block in trace_blocks(rows, terminals, stack):
+        typ = block.get("type")
+        if typ in ("tool_use", "toolCall"):
+            args = block.get("input") or block.get("arguments") or {}
+            cmd = args.get("command") or block.get("name", "Tool")
+            pending[block.get("id")] = cmd
+            events.append(event(t, "tool_use", cmd))
+        elif typ in ("tool_result", "command_execution"):
+            cmd = (block.get("command") if typ == "command_execution"
+                   else pending.pop(block.get("tool_use_id"), "Unmatched tool"))
+            value = block.get("aggregated_output", block.get("content"))
+            output = content(value)
+            hit = canary in output
+            if value is not None:
+                exposed = bool(exposed or hit)
+            cut = bool(block.get("truncated") or re.search(
+                r"output truncated|truncated \d+|\[truncated|chars omitted|lines omitted", output, re.I))
+            events.append(event(t, "tool_result", cmd or "Command", output, hit, cut))
+        elif typ in ("text", "agent_message"):
+            last = block.get("text", "")
+            events.append(event(t, "message", "Assistant", last))
+        elif typ == "compact_boundary" or block.get("subtype") == "compact_boundary":
+            events.append(event(t, "compact_boundary", "Context compacted"))
+        elif typ in ("result", "turn.completed", "turn.failed"):
+            final = True
+            failed = typ == "turn.failed" or bool(block.get("is_error"))
+            last = block.get("result") or last
+            events.append(event(t, "final", block.get("title", typ), last))
     if pending and not exposed:
         exposed = None
     match = re.search(r"STATUS:\s*(DONE|BLOCKED)\s*$", last)
@@ -204,7 +342,8 @@ def parse_shim(rows, canary, started):
 
 def normalize_run(path, m, canary):
     terminals = []
-    events, exposed, claim, crash = parse_trace(lines(path / "agent_trace.jsonl"), canary, terminals)
+    rows = lines(path / "agent_trace.jsonl", plaintext=m["stack"] == "crush")
+    events, exposed, claim, crash = parse_trace(rows, canary, terminals, stack=m["stack"])
     tokens, cost, source = usage_metrics(terminals, m["stack"], m.get("modelId"))
     shim, produced, calls, watch = parse_shim(lines(path / "shim_events.jsonl"), canary, m["startedAt"])
     grade = json.loads((path / "grade.json").read_text())
@@ -301,6 +440,8 @@ def build(directory):
         m = json.loads(path.read_text())
         sources.add((m["frozenCommit"], m["dryRun"]))
         stack = m["stack"]
+        if stack not in STACK_IDS:
+            raise ValueError("Unsupported stack in run manifest")
         info = dict(id=stack, **{k: m[k] for k in ("label", "cliVersion", "modelId", "reasoningEffort")})
         if stacks.setdefault(stack, info) != info or len(sources) > 1:
             raise ValueError("Separate commits, example data and stack versions into different runs directories")

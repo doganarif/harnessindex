@@ -1,15 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { stackColor } from './series'
 import type { Rate, Stack } from './schema'
 
 export const colors = {
-  claude: '#ed754d',
-  codex: '#3569f5',
   ink: '#152039',
   muted: '#586782',
   grid: '#dce3ee',
   track: '#eef2f8',
-  green: '#098568',
   red: '#d7374a',
 }
 
@@ -48,17 +46,41 @@ export function Brand() {
 export function AgentMark({ stack, size = 34 }: { stack: Stack; size?: number }) {
   if (stack === 'claude')
     return (
-      <svg width={size} height={size} viewBox="0 0 32 32" fill="#dc6943" aria-hidden="true">
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 32 32"
+        fill={stackColor(stack)}
+        aria-hidden="true"
+      >
         <path d="M14.4 1.1 16.9.6l.3 10.1 5.3-8.5 2.2 1.2-4.3 9.1L29 7.3l1.5 2.4-8.2 5.4 9.2.7-.2 2.7-9.9-.3 8.3 5.7-1.6 2.4-8.5-5.8 3.8 9.5-2.6.9-4.4-9.5-1.7 10.1-3-.6 2-10.1-7.9 7-1.9-2.1 7.2-7.2-9.7 3.1-.9-2.8 10.2-3-9.5-3.3.8-2.7 10.4 3.1L6.1 5l2.2-1.7 6.7 8.2z" />
       </svg>
     )
+  if (stack !== 'codex') {
+    const initials = Array.from(stack).slice(0, 2).join('').toUpperCase()
+    return (
+      <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill={stackColor(stack)} />
+        <text
+          x="16"
+          y="22"
+          textAnchor="middle"
+          fill="white"
+          fontWeight="700"
+          fontSize={initials.length > 1 ? 14 : 18}
+        >
+          {initials}
+        </text>
+      </svg>
+    )
+  }
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 36 36"
       fill="none"
-      stroke="#2862ed"
+      stroke={stackColor(stack)}
       strokeWidth="2.25"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -77,8 +99,6 @@ export function AgentMark({ stack, size = 34 }: { stack: Stack; size?: number })
 const paths = {
   arrow: 'M4 12h16m-6-6 6 6-6 6',
   up: 'M12 20V4m-7 7 7-7 7 7',
-  fall: 'M5 5l14 14m-12 0h12V7',
-  rise: 'M5 19 19 5M7 5h12v12',
   link: 'M10 13.8a5 5 0 0 0 7.6.5l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7M14 10.2a5 5 0 0 0-7.6-.5l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7',
   download: 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
   book: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
@@ -86,10 +106,6 @@ const paths = {
   close: 'm6 6 12 12M6 18 18 6',
   check: 'm4 12 5 5L20 6',
   info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.4',
-  cost: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M15 8.5h-4.4a1.8 1.8 0 0 0 0 3.5h2.8a1.8 1.8 0 0 1 0 3.5H9m3-9v2m0 7v2',
-  tokens: 'm12 2 10 5-10 5-10-5zM2 12l10 5 10-5M2 17l10 5 10-5',
-  time: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
-  claim: 'M9.5 18H20a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v16zM12 8v3m0 3v.1',
   logs: 'M3 4h18v16H3zM6 8l3 3-3 3m6 0h5',
   watch: 'M12 6v6l4 2M21.5 12a9.5 9.5 0 1 1-3.2-7.1M20 2v5h-5',
   tree: 'M6 3v11m3 3a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 17q9 0 9-8',

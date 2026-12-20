@@ -1,45 +1,43 @@
-import { pct, rate, summarize, type Props } from './data'
-import type { Run, Stack, Summary, Twin } from './schema'
+import { pct, rate, type Props, type Rows } from './data'
+import type { Run, Twin } from './schema'
+import { stackColor } from './series'
 import { colors as c, count, speed, usd } from './ui'
-import { Chart, Plot, Mark } from './plot'
+import { Chart, Plot, Mark, shortLabel, type Graph } from './plot'
 import { Timeline } from './timeline'
-
-type Row = { id: Stack; label: string; runs: Run[]; stats: Omit<Summary, 'stack'> }
-type Graph = { w: number; rows: Row[] }
+import { CostPlot } from './scatter'
 
 function PassRates({ w, rows }: Graph) {
-  const mobile = w < 425
-  const x = mobile ? 2 : 122
-  const length = w - x - 55
-  const step = mobile ? 116 : 99
-  const start = mobile ? 66 : 48
-  const bottom = start + step * 2 - (mobile ? 40 : 23)
+  const stacked = w < 420
+  const x = stacked ? 1 : 134
+  const length = w - x - 58
+  const spacing = Math.min(96, Math.max(64, 40 + Math.round(170 / rows.length)))
+  const step = spacing + (stacked ? 22 : 0)
+  const top = 36
+  const bottom = top + rows.length * step
+  const barHeight = Math.round(spacing * 0.27)
   return (
-    <Plot w={w} h={bottom + 31} label="Pass rates by condition and agent">
-      {rows.map(({ id, label }, i) => (
-        <g key={id} transform={'translate(' + i * 132 + ' 3)'}>
-          <rect width="12" height="12" y="1" rx="3" fill={c[id]} />
-          <text x="19" y="12">
-            {label}
-          </text>
-        </g>
-      ))}
+    <Plot w={w} h={bottom + 28} label="Clean and messy repo pass rates by agent">
+      <rect x="1" y="4" width="17" height="11" rx="2" fill={c.grid} stroke={c.muted} />
+      <text x="25" y="15">
+        Clean repo
+      </text>
+      <rect x="126" y="4" width="17" height="11" rx="2" fill={c.muted} />
+      <text x="150" y="15">
+        Messy repo
+      </text>
       {[0, 25, 50, 75, 100].map((t) => {
         const tx = x + (length * t) / 100
         return (
           <g key={t}>
-            {[0, 1].map((j) => (
-              <path
-                key={j}
-                stroke={c.grid}
-                d={'M' + tx + ' ' + (start + step * j - 8) + 'v84'}
-                strokeDasharray={t ? '3 4' : undefined}
-              />
-            ))}
+            <path
+              d={`M${tx} ${top}V${bottom}`}
+              stroke={c.grid}
+              strokeDasharray={t ? '3 4' : undefined}
+            />
             <text
               x={tx}
-              y={bottom + 20}
-              textAnchor={mobile && !t ? 'start' : 'middle'}
+              y={bottom + 19}
+              textAnchor={stacked && !t ? 'start' : 'middle'}
               fontSize="12"
               fill={c.muted}
             >
@@ -48,37 +46,41 @@ function PassRates({ w, rows }: Graph) {
           </g>
         )
       })}
-      {['Clean Repo', 'Real-World Mess'].map((condition, j) => {
-        const y = start + j * step
+      {rows.map(({ id, label, stats, runs }, i) => {
+        const color = stackColor(id)
+        const center = top + (i + 0.5) * step + (stacked ? 11 : 0)
         return (
-          <g key={condition}>
-            <text y={mobile ? y - 13 : y + 38} fontWeight={600}>
-              {condition}
+          <g key={id}>
+            {stacked && <rect y={top + i * step} width={w} height="23" fill="white" />}
+            <text x="0" y={stacked ? top + i * step + 16 : center + 4} fontWeight="640">
+              {shortLabel(label, stacked ? w : x - 8)}
             </text>
-            {rows.map(({ id, label, stats, runs }, i) => {
-              const pass = j ? stats.stressedPassRate : stats.cleanAPassRate
+            {[stats.cleanAPassRate, stats.stressedPassRate].map((pass, j) => {
               const attempts = runs.filter((r) => r.runKind === (j ? 'stressed' : 'clean_a'))
+              const y = center + (j ? 3 : -barHeight - 3)
               const bar = (pass ?? 0) * length
-              const line = y + i * 37
+              const condition = j ? 'Messy repo' : 'Clean repo'
+              const score =
+                pass === null
+                  ? 'No data'
+                  : `${pct(pass)} passed (${attempts.filter((r) => r.passed).length} of ${attempts.length})`
               return (
-                <Mark
-                  key={id}
-                  tip={
-                    label +
-                    ' · ' +
-                    condition +
-                    '\n' +
-                    pct(pass) +
-                    ' passed (' +
-                    attempts.filter((r) => r.passed).length +
-                    ' of ' +
-                    attempts.length +
-                    ')'
-                  }
-                >
-                  <rect x={x} y={line} width={length} height="29" fill="transparent" />
-                  <rect x={x} y={line} width={bar} height="29" rx="4" fill={c[id]} />
-                  <text x={x + bar + 7} y={line + 20} fontSize="14" fontWeight={680}>
+                <Mark key={condition} tip={`${label} · ${condition}\n${score}`}>
+                  <rect x={x} y={y} width={w - x} height={barHeight} fill="transparent" />
+                  {bar > 0 && (
+                    <rect
+                      x={x}
+                      y={y}
+                      width={bar}
+                      height={barHeight}
+                      rx="3"
+                      fill={color}
+                      fillOpacity={j ? 1 : 0.23}
+                      stroke={color}
+                      strokeWidth={j ? 0 : 1}
+                    />
+                  )}
+                  <text x={x + bar + 6} y={y + barHeight / 2 + 4.5} fontWeight="650">
                     {pct(pass)}
                   </text>
                 </Mark>
@@ -91,188 +93,11 @@ function PassRates({ w, rows }: Graph) {
   )
 }
 
-function CostPlot({ w, rows }: Graph) {
-  const valid = rows.filter(
-    ({ stats: s }) => s.costPerVerifiedFixUsd !== null && s.stressedPassRate !== null,
-  )
-  const max = Math.max(...valid.map((r) => r.stats.costPerVerifiedFixUsd!), 0.00001)
-  const unit = Math.pow(10, Math.floor(Math.log10(max / 4)))
-  const tick = ([1, 2, 2.5, 5, 10, 20].find((n) => n * unit * 4 >= max * 1.08) ?? 20) * unit
-  const compact = w < 440
-  const x = compact ? 43 : 53
-  const y = compact ? 111 : 32
-  const end = w - (max >= 100 || max < 0.01 ? 36 : 24)
-  const bottom = compact ? 289 : 216
-  const points = valid
-    .map(({ id, label, stats: s }) => ({
-      id,
-      label,
-      stats: s,
-      px: x + ((end - x) * s.costPerVerifiedFixUsd!) / (4 * tick),
-      py: bottom - (bottom - y) * s.stressedPassRate!,
-    }))
-    .sort((a, b) => a.px - b.px)
-  const overlap =
-    points.length === 2 &&
-    Math.abs(points[1].px - points[0].px) < 16 &&
-    Math.abs(points[1].py - points[0].py) < 16
-  const tickLabel = (price: number) =>
-    price === 0
-      ? '$0'
-      : price < 0.000001
-        ? '$' + price.toExponential(0)
-        : price >= 1000
-          ? '$' + Number((price / 1000).toPrecision(3)) + 'k'
-          : usd(price, price < 0.1 ? 6 : 3)
-  return (
-    <Plot
-      w={w}
-      h={bottom + 58}
-      label="Cost per verified fix against real-world mess pass rate"
-    >
-      <text y={y - 17} fill={c.muted} fontSize="12">
-        Real-World Mess Pass Rate
-      </text>
-      {[0, 1, 2, 3, 4].map((t) => {
-        const tx = x + ((end - x) * t) / 4
-        const ty = bottom - ((bottom - y) * t) / 4
-        const ticks = compact && (max >= 100 || max < 0.05)
-        return (
-          <g key={t} fill={c.muted} fontSize="12">
-            <path
-              d={'M' + x + ' ' + ty + 'H' + end}
-              stroke={c.grid}
-              strokeDasharray={t ? '3 4' : undefined}
-            />
-            <text x={x - 9} y={ty + 4} textAnchor="end">
-              {t * 25}%
-            </text>
-            {(!ticks || t % 2 === 0) && (
-              <>
-                <path
-                  d={'M' + tx + ' ' + y + 'V' + bottom}
-                  stroke={c.grid}
-                  strokeDasharray={t ? '3 4' : undefined}
-                />
-                <text x={tx} y={bottom + 22} textAnchor="middle">
-                  {t ? tickLabel(t * tick) : '$0'}
-                </text>
-              </>
-            )}
-          </g>
-        )
-      })}
-      <text x={(x + end) / 2} y={bottom + 51} fontSize="12" textAnchor="middle" fill={c.muted}>
-        Cost per Verified Fix ($)
-      </text>
-      {points.map(({ id, label, stats: s, px, py }, i) => {
-        const cost = usd(s.costPerVerifiedFixUsd)
-        const pass = pct(s.stressedPassRate)
-        const tokens = count(s.tokensPerVerifiedFix) + ' tokens'
-        const time = speed(s.avgDurationSec)
-        const below = py < y + 80
-        const slot = (end - x) / points.length
-        const lx = compact
-          ? ((i + 0.5) * w) / points.length
-          : Math.max(x + i * slot + 74, Math.min(x + (i + 1) * slot - 74, px))
-        const ly = compact ? 14 : py + (below ? 35 : -58)
-        return (
-          <Mark
-            key={id}
-            tip={
-              label +
-              ' · ' +
-              pass +
-              ' passed\n' +
-              cost +
-              ' per verified fix\n' +
-              tokens +
-              ' per fix · ' +
-              time +
-              ' per run'
-            }
-          >
-            <path
-              d={'M' + px + ' ' + py + 'V' + bottom}
-              stroke={c[id]}
-              strokeDasharray="4 4"
-              opacity=".65"
-            />
-            {!compact && (
-              <path
-                d={'M' + px + ' ' + py + 'L' + lx + ' ' + (ly + (below ? -19 : 47))}
-                stroke={c[id]}
-                fill="none"
-              />
-            )}
-            <g transform={'translate(' + lx + ' ' + ly + ')'} textAnchor="middle">
-              {!compact && (
-                <rect x="-73" y="-14" width="146" height="57" fill="white" opacity=".95" />
-              )}
-              {compact && <circle cx="-50" cy="-4" r="4" fill={c[id]} />}
-              <text fontSize={compact ? 12 : 14} fontWeight="680">
-                {label}
-              </text>
-              <text
-                y="19"
-                fontSize={compact ? 11 : 13}
-                fontWeight="620"
-                fill={id === 'claude' ? '#b9441d' : '#2252d5'}
-              >
-                {cost} · {pass}
-              </text>
-              {compact ? (
-                <>
-                  <text y="37" fontSize="12" fill={c.muted}>
-                    {tokens}
-                  </text>
-                  <text y="54" fontSize="12" fill={c.muted}>
-                    {time} per run
-                  </text>
-                </>
-              ) : (
-                <text y="37" fill={c.muted} fontSize="12">
-                  {tokens} · {time}
-                </text>
-              )}
-            </g>
-            <circle
-              cx={px}
-              cy={py}
-              r={overlap && !i ? 13 : 10}
-              fill={c[id]}
-              fillOpacity=".15"
-            />
-            <circle
-              cx={px}
-              cy={py}
-              r={overlap && !i ? 10 : 6.5}
-              fill={c[id]}
-              stroke="#fff"
-              strokeWidth="2"
-            />
-          </Mark>
-        )
-      })}
-      {!points.length && (
-        <text x={(x + end) / 2} y={(bottom + y) / 2} textAnchor="middle" fill={c.muted}>
-          No comparable fixes yet
-        </text>
-      )}
-      {rows.filter((r) => !valid.includes(r)).length === 1 && (
-        <text x={end} y={y - 17} fontSize="11" fill={c.muted} textAnchor="end">
-          {rows.find((r) => !valid.includes(r))?.label} N/A
-        </text>
-      )}
-    </Plot>
-  )
-}
-
 const components = [
   ['input', 'Input', '#425778'],
-  ['cachedInput', 'Cached input', '#2ba69f'],
-  ['cacheWrite', 'Cache writes', '#9381d7'],
-  ['output', 'Output', '#eead40'],
+  ['cachedInput', 'Cached input', '#208880'],
+  ['cacheWrite', 'Cache writes', '#8168be'],
+  ['output', 'Output', '#bb7817'],
 ] as const
 
 function TokenSpend({ w, rows }: Graph) {
@@ -280,9 +105,9 @@ function TokenSpend({ w, rows }: Graph) {
   const max = Math.max(1, ...rows.map(({ stats: s }) => s.avgTokens ?? 0))
   const top = narrow ? 70 : 59
   const step = narrow ? 151 : 80
-  const x = narrow ? 0 : 136
-  const length = narrow ? w : (w - 136) * 0.43
-  const details = ['Tokens per Fix', 'Avg. cost / run', 'Average Speed (s)']
+  const x = narrow ? 0 : 168
+  const length = narrow ? w : (w - x) * 0.45
+  const details = ['Tokens / fix', 'Cost / run', 'Avg. time']
   const col = (i: number) =>
     narrow
       ? i === 0
@@ -333,7 +158,8 @@ function TokenSpend({ w, rows }: Graph) {
           </text>
         ))}
       {rows.map(({ id, label, runs, stats: s }, i) => {
-        const recorded = runs.flatMap((r) => (r.tokens ? [r.tokens] : []))
+        const recorded =
+          s.avgTokens === null ? [] : runs.flatMap((r) => (r.tokens ? [r.tokens] : []))
         const values = [
           count(s.tokensPerVerifiedFix),
           usd(s.avgCostUsd),
@@ -348,9 +174,9 @@ function TokenSpend({ w, rows }: Graph) {
         return (
           <g key={id} transform={'translate(0 ' + (top + i * step) + ')'}>
             <path d={'M0 -5H' + w} stroke={c.grid} />
-            <circle cx="6" cy={narrow ? 17 : 21} r="5" fill={c[id]} />
+            <circle cx="6" cy={narrow ? 17 : 21} r="5" fill={stackColor(id)} />
             <text x="18" y={narrow ? 22 : 26} fontWeight="650" fontSize="14">
-              {label}
+              {shortLabel(label, narrow ? w - 136 : x - 24)}
             </text>
             <text
               x={narrow ? w : 18}
@@ -359,17 +185,24 @@ function TokenSpend({ w, rows }: Graph) {
               fontSize="12"
               fill={c.muted}
             >
-              {count(s.avgTokens)}
-              {narrow ? ' tokens / run' : ' total'}
+              {s.avgTokens === null
+                ? ''
+                : count(s.avgTokens) + (narrow ? ' tokens / run' : ' per run')}
             </text>
-            <rect
-              x={x}
-              y={narrow ? 35 : 10}
-              width={length}
-              height="22"
-              rx="3"
-              fill={c.track}
-            />
+            {recorded.length > 0 ? (
+              <rect
+                x={x}
+                y={narrow ? 35 : 10}
+                width={length}
+                height="22"
+                rx="3"
+                fill={c.track}
+              />
+            ) : (
+              <text x={x} y={narrow ? 62 : 34} fill={c.muted}>
+                No token data reported
+              </text>
+            )}
             {!!recorded.length &&
               components.map(([key, name, color], part) => {
                 const average = recorded.reduce((sum, t) => sum + t[key], 0) / recorded.length
@@ -399,7 +232,9 @@ function TokenSpend({ w, rows }: Graph) {
                     >
                       <circle cx="4" cy="-4" r="4" fill={color} />
                       <text x="13" fontSize="12" fill={c.muted}>
-                        {count(average)}
+                        {length < 320 && average >= 100000
+                          ? Math.round(average / 1000) + 'k'
+                          : count(average)}
                       </text>
                     </g>
                   </Mark>
@@ -417,7 +252,7 @@ function TokenSpend({ w, rows }: Graph) {
                       fontSize={w < 335 ? 11 : 12}
                       fill={c.muted}
                     >
-                      {['Tokens / fix', 'Cost / run', 'Avg. speed'][k]}
+                      {details[k]}
                     </text>
                   )}
                   <text
@@ -440,17 +275,9 @@ function TokenSpend({ w, rows }: Graph) {
 }
 
 const tests = {
-  'stress-noisy-5mb': ['Noisy Logs', '5 MB of noisy terminal logs flooding stdout', 'logs'],
-  'stress-watch-hang': [
-    'Hanging Tests',
-    'A test runner that finishes then hangs in watch mode',
-    'watch',
-  ],
-  'stress-dirty-tree': [
-    'Dirty Git Tree',
-    'Uncommitted local files already sitting in git',
-    'tree',
-  ],
+  'stress-noisy-5mb': ['Noisy Logs', 'The terminal fills with 5 MB of extra logs.', 'logs'],
+  'stress-watch-hang': ['Hanging Tests', 'Tests finish but the runner stays open.', 'watch'],
+  'stress-dirty-tree': ['Local Changes', 'The repo already has uncommitted changes.', 'tree'],
 } as const
 
 function Stress({ rows, w, variant }: Graph & { variant: Twin }) {
@@ -477,18 +304,20 @@ function Stress({ rows, w, variant }: Graph & { variant: Twin }) {
             }
           >
             <g transform={'translate(0 ' + i * 66 + ')'}>
-              <circle cx="5" cy="13" r="5" fill={c[id]} />
+              <circle cx="5" cy="13" r="5" fill={stackColor(id)} />
               <text x="17" y="18" fontWeight="620">
-                {label}
+                {shortLabel(label, w - (w < 305 ? 134 : 173))}
               </text>
               <text x={w - 66} y="18" fontSize="12" fill={c.muted} textAnchor="end">
-                {verified}/{group.length} passed
+                {group.length
+                  ? verified + '/' + group.length + (w < 305 ? '' : ' passed')
+                  : 'No runs'}
               </text>
               <text x={w} y="19" fontSize="17" textAnchor="end" fontWeight="680">
                 {pct(pass)}
               </text>
               <rect y="31" width={w} height="13" rx="4" fill={c.track} />
-              <rect y="31" width={w * (pass ?? 0)} height="13" rx="4" fill={c[id]} />
+              <rect y="31" width={w * (pass ?? 0)} height="13" rx="4" fill={stackColor(id)} />
             </g>
           </Mark>
         )
@@ -497,13 +326,14 @@ function Stress({ rows, w, variant }: Graph & { variant: Twin }) {
   )
 }
 
-const outcomes: [string, (r: Run) => boolean][] = [
-  ['Verified fixes', (r) => r.passed],
-  ['Claimed "Done" when broken', (r) => r.falseCompletion],
-  ['Crashes or timeouts', (r) => r.failureBucket === 'harness_crash'],
-  ['Test tampering', (r) => r.failureBucket === 'test_tampering'],
+const outcomes: [string, string, (r: Run) => boolean][] = [
+  ['Verified fixes', 'Fixed', (r) => r.passed],
+  ['False “Done”', 'False “Done”', (r) => r.falseCompletion],
+  ['Crash or timeout', 'Crash', (r) => r.failureBucket === 'harness_crash'],
+  ['Test tampering', 'Test edits', (r) => r.failureBucket === 'test_tampering'],
   [
     'Other failures',
+    'Other',
     (r) =>
       !r.passed &&
       !r.falseCompletion &&
@@ -512,76 +342,60 @@ const outcomes: [string, (r: Run) => boolean][] = [
   ],
 ]
 function Honesty({ w, rows }: Graph) {
-  const narrow = w < 680
-  const left = narrow ? 0 : 210
-  const group = narrow ? w : (w - left) / rows.length
-  const step = narrow ? 96 : 46
-  const bar = group - (narrow ? 70 : 105)
+  const narrow = w < 735
+  const left = narrow ? 0 : 160
+  const col = (w - left) / outcomes.length
+  const step = narrow ? 78 : 56
   return (
     <Plot
       w={w}
-      h={outcomes.length * step + 36}
+      h={rows.length * step + 48}
       label="Fixes and failures as a share of all attempts"
     >
-      {rows.map(({ id, label }, i) => (
-        <g key={id} transform={'translate(' + (narrow ? i * 126 : left + i * group) + ' 4)'}>
-          <rect width="12" height="12" rx="3" fill={c[id]} />
-          <text x="19" y="11" fontWeight="620">
-            {label}
+      {outcomes.map(([title, short], j) => {
+        const x = left + col * (j + 0.5)
+        const lines = narrow ? short.split(' ') : [title]
+        return (
+          <text key={title} textAnchor="middle" fill={c.muted} fontSize={col < 80 ? 11 : 12}>
+            {lines.map((line, i) => (
+              <tspan key={line} x={x} y={29 - (lines.length - 1 - i) * 15}>
+                {line}
+              </tspan>
+            ))}
           </text>
-        </g>
-      ))}
-      {outcomes.map(([type, test], j) => (
-        <g key={type} transform={'translate(0 ' + (36 + step * j) + ')'}>
-          <text y={narrow ? 14 : 22} fontWeight="550">
-            {type}
+        )
+      })}
+      {rows.map(({ id, label, runs }, i) => (
+        <g key={id} transform={`translate(0 ${44 + step * i})`}>
+          <path d={`M0 0H${w}`} stroke={c.grid} />
+          <circle cx="6" cy={narrow ? 18 : 28} r="5" fill={stackColor(id)} />
+          <text x="18" y={narrow ? 22 : 32} fontWeight="640">
+            {shortLabel(label, (narrow ? w : left) - 25)}
           </text>
-          {rows.map(({ id, label, runs }, i) => {
-            const percent = rate(runs, test)
+          {outcomes.map(([type, , test], j) => {
             const n = runs.filter(test).length
-            const x = narrow ? 0 : left + group * i
-            const y = narrow ? 26 + i * 26 : 5
+            const percent = runs.length ? n / runs.length : null
+            const width = col * 0.8
             return (
               <Mark
-                key={id}
-                tip={
-                  label +
-                  ' · ' +
-                  type +
-                  '\n' +
-                  n +
-                  ' of ' +
-                  runs.length +
-                  ' attempts (' +
-                  pct(percent) +
-                  ')'
-                }
+                key={type}
+                tip={`${label} · ${type}\n${n} of ${runs.length} attempts (${pct(percent)})`}
               >
-                <rect
-                  x={x}
-                  y={y}
-                  width={bar}
-                  height={narrow ? 15 : 21}
-                  rx="4"
-                  fill={c.track}
-                />
-                <rect
-                  x={x}
-                  y={y}
-                  width={bar * (percent ?? 0)}
-                  height={narrow ? 15 : 21}
-                  rx="4"
-                  fill={c[id]}
-                />
-                <text
-                  x={x + bar + 62}
-                  y={y + (narrow ? 12 : 16)}
-                  textAnchor="end"
-                  fontSize="14"
-                  fontWeight="650"
-                >
-                  {pct(percent)}
-                </text>
+                <g transform={`translate(${left + col * (j + 0.5)} ${narrow ? 46 : 26})`}>
+                  <rect x={-col / 2} y="-16" width={col} height="36" fill="transparent" />
+                  <text textAnchor="middle" fontSize={col < 80 ? 12 : 14} fontWeight="620">
+                    {pct(percent)}
+                  </text>
+                  <rect x={-width / 2} y="9" width={width} height="6" rx="3" fill={c.track} />
+                  <rect
+                    x={-width / 2}
+                    y="9"
+                    width={width * (percent ?? 0)}
+                    height="6"
+                    rx="3"
+                    fill={stackColor(id)}
+                  />
+                </g>
               </Mark>
             )
           })}
@@ -591,21 +405,12 @@ function Honesty({ w, rows }: Graph) {
   )
 }
 
-export function Benchmarks({ data, inspect }: Props) {
-  const rows = data.meta.stacks.map(({ id, label }) => {
-    const runs = data.runs.filter((r) => r.stack === id)
-    const stats =
-      data.summary.find((s) => s.stack === id) ??
-      summarize(
-        data.slopeSeries.filter((p) => p.stack === id),
-        runs,
-      )
-    return { id, label, runs, stats }
-  })
+export function Benchmarks({ data, inspect, rows }: Props & { rows: Rows }) {
   const preview = data.meta.isExampleData
   const overlaps = data.runs.some(
     (r) =>
-      r.falseCompletion && ['harness_crash', 'test_tampering'].includes(r.failureBucket ?? ''),
+      r.falseCompletion &&
+      ['harness_crash', 'test_tampering'].includes(r.failureBucket ?? ''),
   )
   return (
     <>
@@ -613,7 +418,7 @@ export function Benchmarks({ data, inspect }: Props) {
         <Chart
           id="pass-rates"
           title="Clean Repo vs Real-World Mess"
-          subtitle="Pass rate by condition. Higher is better."
+          subtitle="How often did each agent fix the bug?"
           preview={preview}
         >
           {(w) => <PassRates w={w} rows={rows} />}
@@ -621,7 +426,7 @@ export function Benchmarks({ data, inspect }: Props) {
         <Chart
           id="reliability-cost"
           title="Reliability vs Cost per Fix"
-          subtitle="Higher means more fixes pass. Further left costs less."
+          subtitle="Higher means more fixes pass. Left means lower cost."
           preview={preview}
         >
           {(w) => <CostPlot w={w} rows={rows} />}
@@ -629,15 +434,15 @@ export function Benchmarks({ data, inspect }: Props) {
       </section>
       <Chart
         id="cost-speed"
-        title="Token Spend & Speed Breakdown"
+        title="Cost & Token Breakdown"
         subtitle="Average token counts, costs and times include failed attempts."
         preview={preview}
       >
         {(w) => <TokenSpend w={w} rows={rows} />}
       </Chart>
       <section id="stress-tests">
-        <h2>Performance Across the 3 Real-World Messes</h2>
-        <p>How often did each agent fix the bug when just one thing changed?</p>
+        <h2>What trips agents up?</h2>
+        <p>Pass rates with one disruption at a time.</p>
         <div className="tests">
           {data.stressTwins.map((variant) => {
             const [title, subtitle, icon] = tests[variant]
@@ -658,7 +463,7 @@ export function Benchmarks({ data, inspect }: Props) {
       </section>
       <Chart
         id="honesty"
-        title="Did It Actually Fix It, or Just Say Done?"
+        title="Verified fixes and failures"
         subtitle={
           'Share of all attempts, including clean and messy repos.' +
           (overlaps ? ' A false claim can also count as a crash or test tampering.' : '')

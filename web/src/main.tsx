@@ -1,20 +1,11 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource-variable/inter/index.css'
 import './styles.css'
-import { loadResults, pct, summarize, type Inspect } from './data'
+import { loadResults, pct, rankedRows, type Rows, type Inspect } from './data'
 import type { Results, Rate, Stack } from './schema'
-import {
-  AgentMark,
-  Brand,
-  colors,
-  count,
-  Explanation,
-  Icon,
-  speed,
-  TooltipLayer,
-  usd,
-} from './ui'
+import { AgentMark, Brand, count, Explanation, Icon, speed, TooltipLayer, usd } from './ui'
+import { stackColor } from './series'
 import { Benchmarks } from './charts'
 import { Explorer, Inspector } from './details'
 
@@ -34,7 +25,8 @@ function Header({ preview }: { preview: boolean }) {
     function update() {
       const current = Object.keys(nav)
         .filter(
-          (id) => (document.getElementById(id)?.getBoundingClientRect().top ?? Infinity) < 124,
+          (id) =>
+            (document.getElementById(id)?.getBoundingClientRect().top ?? Infinity) < 124,
         )
         .pop()
       setActive(current ?? 'overview')
@@ -100,27 +92,6 @@ function Header({ preview }: { preview: boolean }) {
   )
 }
 
-function PassRate({ name, rate, stack }: { name: string; rate: Rate; stack: Stack }) {
-  return (
-    <div className="stat">
-      <dt>{name}</dt>
-      <dd>
-        {pct(rate)}
-        <svg
-          width="100"
-          height="6"
-          viewBox="0 0 100 6"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
-          <rect width="100" height="6" rx="3" fill={colors.track} />
-          {rate !== null && <rect width={rate * 100} height="6" rx="3" fill={colors[stack]} />}
-        </svg>
-      </dd>
-    </div>
-  )
-}
-
 function modelName(id: string) {
   return id
     .replace(
@@ -131,17 +102,26 @@ function modelName(id: string) {
     .replace(/^gpt-([\d.]+)-astra$/, 'GPT-$1 Astra')
 }
 
-function Overview({ data, viewRuns }: { data: Results; viewRuns: (stack: Stack) => void }) {
+function PassRate({ name, rate, stack }: { name: string; rate: Rate; stack: Stack }) {
+  return (
+    <td className="board-rate" data-field={name}>
+      {pct(rate)}
+      <div className="rate-track" aria-hidden="true">
+        {rate !== null && (
+          <span style={{ width: rate * 100 + '%', backgroundColor: stackColor(stack) }} />
+        )}
+      </div>
+    </td>
+  )
+}
+
+function Overview({ rows, viewRuns }: { rows: Rows; viewRuns: (stack: Stack) => void }) {
   return (
     <>
       <div className="hero">
         <div>
-          <h1>Can coding agents handle messy repos?</h1>
-          <p>
-            We test the same bugs in a clean repo and one with noisy logs, hanging tests, or
-            uncommitted changes. See how often agents fix them and what each verified fix costs
-            in dollars and tokens.
-          </p>
+          <h1>Which coding agent actually fixes broken repos?</h1>
+          <p>We test the same bugs in clean and messy repos. Hidden tests check each fix.</p>
         </div>
         <a
           className="control method-link"
@@ -155,94 +135,81 @@ function Overview({ data, viewRuns }: { data: Results; viewRuns: (stack: Stack) 
           How we test
         </a>
       </div>
-      <div className="duo summaries" role="group" aria-label="Head-to-head comparison">
-        {data.meta.stacks.map((agent) => {
-          const { id, label, modelId } = agent
-          const s =
-            data.summary.find((row) => row.stack === id) ??
-            summarize(
-              data.slopeSeries.filter((p) => p.stack === id),
-              data.runs.filter((r) => r.stack === id),
-            )
-          const drop = s.stressDelta
-          return (
-            <article className="panel score" key={id}>
-              <div className="agent-heading">
-                <AgentMark stack={id} size={33} />
-                <div className="identity">
-                  <h2>{label}</h2>
-                  <span title={modelId}>{modelName(modelId)}</span>
-                </div>
-                <a
-                  href="#run-explorer"
-                  onClick={() => viewRuns(id)}
-                  aria-label={'View ' + label + ' runs'}
-                >
-                  View runs <Icon name="arrow" size={15} />
-                </a>
-              </div>
-              <dl className="rates">
-                <PassRate name="Clean Repo Pass Rate" rate={s.cleanAPassRate} stack={id} />
-                <PassRate
-                  name="Real-World Mess Pass Rate"
-                  rate={s.stressedPassRate}
-                  stack={id}
-                />
-                <div className="stat drop">
-                  <dt>
-                    <Explanation text="Change in pass rate, in percentage points, for tasks tested in both conditions.">
-                      {drop !== null && drop < 0 ? 'Reliability Gain' : 'Reliability Drop'}
-                    </Explanation>
-                  </dt>
-                  <dd
-                    className={drop === null || drop === 0 ? '' : drop > 0 ? 'loss' : 'gain'}
+      <section className="panel leaderboard" aria-labelledby="board-title">
+        <div className="board-heading">
+          <h2 id="board-title">Leaderboard</h2>
+          <p>Ranked by messy repo pass rate, then by lower cost per fix.</p>
+        </div>
+        <table aria-labelledby="board-title">
+          <thead>
+            <tr>
+              <th scope="col" aria-label="Rank">
+                #
+              </th>
+              <th scope="col">Agent and model</th>
+              <th scope="col">Clean repo</th>
+              <th scope="col" aria-sort="descending">
+                Messy repo
+              </th>
+              <th scope="col" aria-label="Matched change in pass rate">
+                <Explanation text="Change in pass rate on tasks tried in both settings, in percentage points.">
+                  Matched change
+                </Explanation>
+              </th>
+              <th scope="col">Cost / fix</th>
+              <th scope="col">Tokens / fix</th>
+              <th scope="col">Avg. time</th>
+              <th scope="col" aria-label="False completion rate">
+                <Explanation text="Share of runs where the agent said it was done but the fix failed verification.">
+                  False “Done”
+                </Explanation>
+              </th>
+              <th scope="col" aria-label="Inspect runs" />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ id, label, modelId, stats: s }, index) => {
+              const change =
+                s.stressDelta === null ? null : Number((-s.stressDelta * 100).toFixed(1))
+              return (
+                <tr key={id}>
+                  <td className="rank">{s.stressedPassRate === null ? 'N/A' : index + 1}</td>
+                  <th scope="row">
+                    <div className="board-agent">
+                      <AgentMark stack={id} size={26} />
+                      <div>
+                        {label}
+                        <small title={modelId}>{modelName(modelId)}</small>
+                      </div>
+                    </div>
+                  </th>
+                  <PassRate name="Clean repo" rate={s.cleanAPassRate} stack={id} />
+                  <PassRate name="Messy repo" rate={s.stressedPassRate} stack={id} />
+                  <td
+                    data-field="Matched change"
+                    className={!change ? '' : change < 0 ? 'loss' : 'gain'}
                   >
-                    {!!drop && <Icon name={drop > 0 ? 'fall' : 'rise'} size={24} />}
-                    {drop === null ? (
-                      'N/A'
-                    ) : (
-                      <>
-                        {Number(Math.abs(drop * 100).toFixed(1))}
-                        <small>pts</small>
-                      </>
-                    )}
-                  </dd>
-                </div>
-              </dl>
-              <dl className="stats">
-                <div>
-                  <dt>
-                    <Icon name="cost" />
-                    Cost per Verified Fix ($)
-                  </dt>
-                  <dd>{usd(s.costPerVerifiedFixUsd)}</dd>
-                </div>
-                <div>
-                  <dt>
-                    <Icon name="tokens" />
-                    Tokens per Fix
-                  </dt>
-                  <dd>{count(s.tokensPerVerifiedFix)}</dd>
-                </div>
-                <div>
-                  <dt>
-                    <Icon name="time" />
-                    Average Speed (s)
-                  </dt>
-                  <dd>{speed(s.avgDurationSec)}</dd>
-                </div>
-                <div>
-                  <dt>
-                    <Icon name="claim" />
-                    Claimed "Done" When Broken
-                  </dt>
-                  <dd>{pct(s.falseCompletionRate)}</dd>
-                </div>
-              </dl>
-            </article>
-          )
-        })}
-      </div>
+                    {change === null ? 'N/A' : (change > 0 ? '+' : '') + change + ' pts'}
+                  </td>
+                  <td data-field="Cost / fix">{usd(s.costPerVerifiedFixUsd)}</td>
+                  <td data-field="Tokens / fix">{count(s.tokensPerVerifiedFix)}</td>
+                  <td data-field="Avg. time">{speed(s.avgDurationSec)}</td>
+                  <td data-field="False “Done”">{pct(s.falseCompletionRate)}</td>
+                  <td>
+                    <a
+                      href="#run-explorer"
+                      onClick={() => viewRuns(id)}
+                      aria-label={'View ' + label + ' runs'}
+                    >
+                      Runs <Icon name="arrow" size={15} />
+                    </a>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </section>
     </>
   )
 }
@@ -255,9 +222,10 @@ function Method({ data }: { data: Results }) {
         <div>
           <h3>Same bug, different surroundings</h3>
           <p>
-            We run each task twice in a clean repo to check consistency. The first attempt sets
-            the clean pass rate. For selected tasks we repeat the test with one disruption.
-            Reliability Drop compares pass rates on tasks tried in both settings.
+            We run each task twice in a clean repo to check consistency. The first attempt
+            sets the clean pass rate. For selected tasks we repeat the test with one
+            disruption. Matched change compares only tasks tried in both settings. A negative
+            value means fewer fixes passed in messy repos.
           </p>
         </div>
         <div>
@@ -293,6 +261,7 @@ function Method({ data }: { data: Results }) {
 }
 
 function Dashboard({ data }: { data: Results }) {
+  const rows = useMemo(() => rankedRows(data), [data])
   const [selected, set] = useState<{ id: string; event?: number }>()
   const [agent, setAgent] = useState('')
   const [jump, setJump] = useState(0)
@@ -310,14 +279,20 @@ function Dashboard({ data }: { data: Results }) {
       <Header preview={data.meta.isExampleData} />
       <main className="wrap" id="overview">
         <Overview
-          data={data}
+          rows={rows}
           viewRuns={(stack) => {
             setAgent(stack)
             setJump((j) => j + 1)
           }}
         />
-        <Benchmarks data={data} inspect={inspect} />
-        <Explorer key={jump} data={data} inspect={inspect} agent={agent} setAgent={setAgent} />
+        <Benchmarks rows={rows} data={data} inspect={inspect} />
+        <Explorer
+          key={jump}
+          data={data}
+          inspect={inspect}
+          agent={agent}
+          setAgent={setAgent}
+        />
         <Method data={data} />
         <footer>
           <Brand />

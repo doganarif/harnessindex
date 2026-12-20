@@ -1,6 +1,20 @@
 import { useLayoutEffect, useRef, useState, useEffect, type ReactNode } from 'react'
+import type { Rows } from './data'
 import { downloadChart } from './export'
 import { colors, Icon } from './ui'
+
+export type Graph = { w: number; rows: Rows }
+
+// Reserve space for neighboring figures. Each mark keeps the full name in its tooltip.
+export function shortLabel(label: string, width: number) {
+  const letters = Array.from(label)
+  let used = 0
+  for (const [i, char] of letters.entries()) {
+    used += /[ilI .-]/.test(char) ? 5 : /[MW@]|[^ -~]/.test(char) ? 15 : 9
+    if (used > width) return letters.slice(0, Math.max(0, i - 2)).join('') + '…'
+  }
+  return label
+}
 
 type ChartProps = {
   id: string

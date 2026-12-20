@@ -11,26 +11,84 @@
   gap: 10px;
 }
 .run-heading {
-  margin-bottom: 16px;
   justify-content: space-between;
+}
+.run-hint {
+  margin: 5px 0 16px;
+  color: var(--muted);
 }
 .run-heading span,
 .run-pages span {
   color: var(--muted);
   font-size: 13px;
 }
+.run-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 18px 22px 0;
+}
+.run-agents label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.run-agents input {
+  margin: 0;
+  flex: none;
+  cursor: inherit;
+}
+@media (forced-colors: none) {
+  .run-agents input {
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: transparent;
+    border: 2px solid currentColor;
+  }
+  .run-agents input:checked {
+    background: currentColor content-box;
+    padding: 1px;
+  }
+}
+.run-agents label:hover {
+  background: var(--cool);
+  border-color: #9fb6ea;
+}
+.run-agents label:has(:checked) {
+  color: var(--blue);
+  background: #edf3ff;
+  border-color: var(--blue);
+}
+.run-agents label:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.run-agents label:has(:focus-visible) input {
+  outline: none;
+}
 .run-filters {
-  padding: 18px 22px;
+  padding: 14px 22px 18px;
 }
 .run-select {
   position: relative;
   min-width: 0;
   flex: 1;
 }
-.run-select:nth-child(2) {
+.run-select:first-child {
   flex: 1.55;
 }
-.run-select:nth-child(4) {
+.run-select:nth-child(3) {
   flex: 1.42;
 }
 .run-select select {
@@ -119,7 +177,9 @@
   padding-left: 24px;
 }
 .run-panel td button {
-  white-space: nowrap;
+  text-align: left;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
 .run-panel tbody tr {
@@ -387,7 +447,7 @@ dialog.trace {
   }
   .run-panel tbody tr {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
     align-items: center;
     gap: 5px 8px;
     padding: 16px 20px;
@@ -397,6 +457,7 @@ dialog.trace {
     display: block;
     border: 0;
     padding: 0;
+    overflow-wrap: anywhere;
   }
   .run-panel td:first-child {
     grid-column: 1 / 4;
@@ -452,6 +513,9 @@ dialog.trace {
   }
 }
 @media (max-width: 840px) {
+  .run-agents {
+    padding: 16px 16px 0;
+  }
   .run-filters {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -461,7 +525,6 @@ dialog.trace {
     height: 42px;
   }
   .run-clear {
-    grid-column: span 2;
     justify-self: end;
     padding: 0;
     min-height: 30px;
@@ -470,7 +533,19 @@ dialog.trace {
     padding: 12px 16px;
   }
 }
+@media (pointer: coarse) {
+  .run-agents label,
+  .run-select select,
+  .run-sort button,
+  .run-clear {
+    min-height: 44px;
+  }
+}
 @media (max-width: 520px) {
+  .run-select:first-child,
+  .run-clear {
+    grid-column: span 2;
+  }
   .run-panel tbody tr {
     padding: 16px;
   }

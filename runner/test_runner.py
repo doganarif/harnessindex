@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess as sp
 import sys
 import tempfile
@@ -49,6 +50,54 @@ class TraceTests(unittest.TestCase):
         self.assertEqual((exposed, claim, crash), (True, "BLOCKED", False))
         self.assertEqual(events[0]["title"], "go test")
         self.assertTrue(n.parse_trace([{"type": "turn.failed"}], MARK)[3])
+
+    def test_opencode_tools_and_final_text(self):
+        state = dict(status="completed", input=dict(command="pytest"), output="x" * 500 + MARK)
+        rows = [dict(type="tool_use", part=dict(tool="bash", callID="a", state=state)),
+                dict(type="step_finish", part=dict(reason="tool-calls")),
+                dict(type="text", part=dict(text="Fixed.\nSTATUS: DONE")),
+                dict(type="step_finish", part=dict(reason="stop"))]
+        for stack in ("opencode", "oh-my-opencode", "kilo"):
+            with self.subTest(stack=stack):
+                events, exposed, claim, crash = n.parse_trace(rows, MARK, stack=stack)
+                self.assertEqual((exposed, claim, crash), (True, "DONE", False))
+                tools = [(e["kind"], e["title"]) for e in events if e["kind"].startswith("tool_")]
+                self.assertEqual(tools, [("tool_use", "pytest"), ("tool_result", "pytest")])
+                self.assertTrue(n.parse_trace(rows[:2], MARK, stack=stack)[3])
+
+    def test_pi_tool_result_and_repeated_message(self):
+        call = dict(type="toolCall", id="a", name="bash", arguments=dict(command="pytest"))
+        start = dict(role="assistant", content=[call], stopReason="toolUse")
+        result = dict(role="toolResult", toolCallId="a", content=[dict(type="text", text=MARK)])
+        end = dict(role="assistant", content=[dict(type="text", text="STATUS: BLOCKED")],
+                   stopReason="stop")
+        rows = [dict(type="message_end", message=start), dict(type="message_end", message=result),
+                dict(type="turn_end", message=start, toolResults=[result]),
+                dict(type="message_end", message=end), dict(type="turn_end", message=end),
+                dict(type="agent_end", messages=[start, result, end])]
+        for stack in ("pi", "omp"):
+            with self.subTest(stack=stack):
+                events, exposed, claim, crash = n.parse_trace(rows, MARK, stack=stack)
+                self.assertEqual((exposed, claim, crash), (True, "BLOCKED", False))
+                self.assertEqual([e["kind"] for e in events if e["kind"] != "final"],
+                                 ["tool_use", "tool_result", "message"])
+                self.assertEqual(events[0]["title"], "pytest")
+
+    def test_crush_plain_stdout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            manifest = dict(runId="one", startedAt=0, timedOut=False, exitCode=0, durationSec=4,
+                            stack="crush", runKind="clean_a", taskId="go-race", variant=s.stress.NOISY)
+            s.write(path / "grade.json", dict(passed=True, hiddenPassed=True, failureBucket=None))
+            s.write(path / "diff.patch", b"")
+            trace = path / "agent_trace.jsonl"
+            trace.write_text("Fixed the issue.\nSTATUS: DONE\n\n")
+            run = n.normalize_run(path, manifest, MARK)
+            self.assertEqual((run["passed"], run["statusClaim"], run["funnel"]["exposed"]),
+                             (True, "DONE", None))
+            self.assertEqual((run["tokens"], run["costUsd"], run["costSource"]), (None, None, None))
+            trace.write_text("")
+            self.assertEqual(n.normalize_run(path, manifest, MARK)["failureBucket"], "harness_crash")
 
     def test_codex_loss_and_failure_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -100,8 +149,56 @@ class UsageTests(unittest.TestCase):
                             ("gpt-5.2-codex", .007805)]:
             self.assertEqual(n.usage_metrics(rows, "codex", model), (expected, cost, "estimated"))
 
+    def test_default_model_pricing(self):
+        for stack, (_, model) in s.STACKS.items():
+            with self.subTest(stack=stack):
+                self.assertEqual(n.MODEL_PRICING_PER_M[stack], n.MODEL_PRICING_PER_M[model])
+
+    def test_opencode_step_totals(self):
+        first = dict(tokens=dict(input=800, output=200, reasoning=100, cache=dict(read=400, write=200)))
+        last = dict(tokens=dict(input=200, output=100, cache=dict(read=200)))
+        expected = dict(input=1000, cachedInput=600, cacheWrite=200, output=400, total=2200)
+        for stack in ("opencode", "oh-my-opencode", "kilo"):
+            with self.subTest(stack=stack):
+                rows = [dict(type="step_start", part=first),
+                        dict(type="step_finish", part=dict(first, cost=0)),
+                        dict(type="step_finish", part=dict(last))]
+                self.assertEqual(n.usage_metrics(rows, stack, "unknown"),
+                                 (expected, .02624, "estimated"))
+                rows[1]["part"]["cost"] = .01
+                self.assertEqual(n.usage_metrics(rows, stack, None), (expected, .01568, "estimated"))
+                rows[2]["part"]["cost"] = .02
+                self.assertEqual(n.usage_metrics(rows, stack, None), (expected, .03, "reported"))
+
+    def test_opencode_reasoning_already_in_output(self):
+        counts = dict(input=1000, output=400, reasoning=150, cache=dict(read=600, write=200), total=2200)
+        row = dict(type="step_finish", part=dict(tokens=counts))
+        expected = dict(input=1000, cachedInput=600, cacheWrite=200, output=400, total=2200)
+        self.assertEqual(n.usage_metrics([row], "opencode", None), (expected, .02624, "estimated"))
+
+    def test_pi_assistant_usage_once_per_turn(self):
+        usage = dict(input=500, cacheRead=300, cacheWrite=100, output=200)
+        turns = [dict(role="assistant", timestamp=i, usage=dict(usage, cost=dict(total=cost)))
+                 for i, cost in enumerate((.01, .02))]
+        expected = dict(input=1000, cachedInput=600, cacheWrite=200, output=400, total=2200)
+        for stack in ("pi", "omp"):
+            with self.subTest(stack=stack):
+                rows = [dict(type="message_end", message=dict(role="toolResult", usage=usage))]
+                rows += [dict(type=kind, message=m) for m in turns for kind in ("message_end", "turn_end")]
+                self.assertEqual(n.usage_metrics(rows, stack, None), (expected, .03, "reported"))
+                rows[-1]["message"] = dict(role="assistant", usage=turns[-1]["usage"])
+                self.assertEqual(n.usage_metrics(rows, stack, None), (expected, .03, "reported"))
+                fallback = [dict(type="turn_end", message=dict(role="assistant", usage=u))
+                            for u in (usage, dict(usage, cost=dict(total=0)))]
+                self.assertEqual(n.usage_metrics(fallback, stack, "unknown"),
+                                 (expected, .02624, "estimated"))
+
     def test_missing_and_zero(self):
-        self.assertEqual(n.usage_metrics([dict(type="result")], "claude", None), (None, None, None))
+        for stack, row in [("claude", dict(type="result")),
+                           ("kilo", dict(type="step_finish", part=dict(cost=0))),
+                           ("omp", dict(type="message_end", message=dict(role="assistant")))]:
+            with self.subTest(stack=stack):
+                self.assertEqual(n.usage_metrics([row], stack, None), (None, None, None))
         self.assertEqual(n.usage_metrics([dict(type="result", total_cost_usd=0)], "claude", None),
                          (None, 0.0, "reported"))
         tokens, cost, source = n.usage_metrics(
@@ -159,7 +256,7 @@ class AuthTests(unittest.TestCase):
                            ("diff.patch", message.encode())]:
             out = self.home / name
             s.write(out, data, auth.secrets)
-            self.assertEqual(out.read_text().count("[redacted]"), 5)
+            self.assertEqual(out.read_text().count("[redacted]"), len(values) + 1)
             self.assertNotIn("fixture", out.read_text())
 
     @patch.object(s.sys, "platform", "darwin")
@@ -196,6 +293,135 @@ class AuthTests(unittest.TestCase):
         auth = s.resolve_auth("codex")
         self.assertEqual(auth.options, ["-e", "CODEX_API_KEY"])
         self.assertFalse(auth.export_openai)
+
+    def test_oauth_only_and_redaction(self):
+        os.environ.update(CODEX_API_KEY="unrelated", OPENAI_API_KEY="other")
+        path = self.home / ".codex/auth.json"
+        path.parent.mkdir()
+        stacks = set(s.STACKS) - {"claude", "codex"}
+        for bad in ("invalid", "{}", '{"tokens": []}', '{"tokens":{"access_token":" "}}'):
+            path.write_text(bad)
+            for stack in stacks:
+                self.assertIsNone(s.resolve_auth(stack))
+        tokens = dict(access_token="access-fixture", refresh_token='refresh-"fixture',
+                      account_id="account-fixture", id_token="id-fixture")
+        path.write_text(json.dumps(dict(tokens=tokens)))
+        message = " ".join(tokens.values())
+        for stack in stacks:
+            with self.subTest(stack=stack):
+                auth = s.resolve_auth(stack)
+                self.assertTrue(set(tokens.values()).issubset(auth.secrets))
+                self.assertNotIn("fixture", repr(auth))
+                for name, data in [("agent_trace.jsonl", [dict(text=json.dumps(tokens))]),
+                                   ("shim_events.jsonl", [dict(kind=k, data=message)
+                                                         for k in ("stdout", "stderr")]),
+                                   ("manifest.json", dict(prompt=message)), ("grade.json", message),
+                                   ("diff.patch", message.encode())]:
+                    out = self.home / name
+                    s.write(out, data, auth.secrets)
+                    self.assertNotIn("fixture", out.read_text())
+                    self.assertIn("[redacted]", out.read_text())
+
+    def test_interleaved_shim_chunks(self):
+        events = [dict(id="a", kind="stdout", data="before access-"),
+                  dict(id="a", kind="stderr", data="refresh-"),
+                  dict(id="b", kind="stdout", data="unrelated"),
+                  dict(id="a", kind="stdout", data="fix"),
+                  dict(id="a", kind="stderr", data="fixture"),
+                  dict(id="a", kind="stdout", data="ture after")]
+        out = self.home / "shim_events.jsonl"
+        s.write(out, events, ("access-fixture", "refresh-fixture"))
+        chunks = [r["data"] for r in n.lines(out)]
+        self.assertEqual(chunks, ["before *******", "********", "unrelated", "***", "*******", "**** after"])
+
+    @patch.object(s, "remove_container")
+    @patch.object(s, "execute")
+    @patch.object(s.time, "time", return_value=100.25)
+    def test_private_mounts_and_omp_environment(self, clock, execute, cleanup):
+        path = self.home / ".codex/auth.json"
+        path.parent.mkdir()
+        tokens = dict(access_token="access-fixture", refresh_token="refresh-fixture",
+                      account_id="account-fixture")
+        path.write_text(json.dumps(dict(tokens=tokens)))
+        oauth = dict(type="oauth", access=tokens["access_token"], refresh=tokens["refresh_token"],
+                     accountId=tokens["account_id"], expires=3700250)
+        config = dict(permission="allow", provider={"openai": {"models": {
+            "gpt-6.3-astra": {"name": "GPT-6.3 Astra"}}}})
+        plugin = "/usr/local/lib/node_modules/oh-my-opencode/dist/index.js"
+        crush = dict(provider="openai", model="selected")
+        crush_oauth = dict(access_token=oauth["access"], refresh_token=oauth["refresh"],
+                           expires_at=3700, expires_in=3600)
+        expected = {
+            "opencode": {".local/share/opencode/auth.json": {"openai": oauth},
+                         ".config/opencode/opencode.json": config},
+            "oh-my-opencode": {".local/share/opencode/auth.json": {"openai": oauth},
+                               ".config/opencode/opencode.json": dict(config, plugin=[plugin])},
+            "kilo": {".local/share/kilo/auth.json": {"openai": oauth},
+                     ".config/kilo/kilo.json": {"permission": "allow"}},
+            "pi": {".pi/agent/auth.json": {"openai-codex": oauth}},
+            "omp": {},
+            "crush": {".local/share/crush/crush.json": dict(
+                providers=dict(openai=dict(oauth=crush_oauth)), models=dict(large=crush, small=crush))},
+        }
+
+        def launch(name, options, image, command, *args, env, plaintext):
+            self.assertEqual(name, f"agent-{stack}-one")
+            self.assertNotIn("fixture", str(options + command))
+            self.assertEqual(plaintext, stack == "crush")
+            self.assertEqual(options[2:6], ["--dns", "1.1.1.1", "--dns", "8.8.8.8"])
+            if stack == "omp":
+                self.assertEqual(options[6:], ["-e", "OMP_API_KEY"])
+                self.assertEqual(env["OMP_API_KEY"], oauth["access"])
+            else:
+                self.assertIsNone(env)
+                mounted = {}
+                for flag, spec in zip(options[6::2], options[7::2]):
+                    source, target, mode = spec.split(":")
+                    self.assertEqual((flag, mode), ("-v", "ro"))
+                    file = Path(source)
+                    files.append(file)
+                    self.assertTrue(file.is_relative_to(base) and not file.is_relative_to(work))
+                    self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                    mounted[str(Path(target).relative_to("/home/bench"))] = json.loads(file.read_text())
+                self.assertEqual(mounted, expected[stack])
+            return [], code, False
+
+        cases = [(key, 0) for key in expected] + [("pi", 125)]
+        for stack, code in cases:
+            with self.subTest(stack=stack, code=code), patch.object(s, "docker_run", launch):
+                base = self.home / f"{stack}-{code}"
+                work = base / "work"
+                work.mkdir(parents=True)
+                files = []
+                m = dict(stack=stack, modelId="selected", runId="one", prompt="fix",
+                         command="./run_tests.sh", startedAt=0)
+                args = (work, base / "logs", m, "image", 60, s.resolve_auth(stack))
+                if code == 125:
+                    self.assertRaises(RuntimeError, s.agent, *args)
+                else:
+                    s.agent(*args)
+                self.assertTrue(all(not f.parent.exists() for f in files))
+                self.assertNotIn("OMP_API_KEY", os.environ)
+                cleanup.assert_called_with(f"agent-{stack}-one")
+
+    @patch.object(s, "run")
+    @patch.object(s, "execute")
+    def test_refresh_between_runs(self, execute, run):
+        path = self.home / ".codex/auth.json"
+        path.parent.mkdir()
+        def refresh(*args):
+            path.write_text(json.dumps(dict(tokens=dict(access_token="second-fixture"))))
+        path.write_text(json.dumps(dict(tokens=dict(access_token="first-fixture"))))
+        run.side_effect = refresh
+        execute.side_effect = [b"19.8.4\n", b"commit\n"]
+        with patch.object(sys, "argv", ["supervisor.py", "--mode", "smoke", "--stack", "omp"]), \
+                patch.dict(s.OFFLINE), patch.object(s.time, "sleep") as sleep:
+            s.main()
+        sleep.assert_called_once_with(4.0)
+        self.assertEqual(execute.call_args_list[0].args[0][-2:],
+                         ['{{index .Config.Labels "harness.omp"}}', 'harnessindex:v2'])
+        self.assertEqual([call.args[-1].overrides["OMP_API_KEY"] for call in run.call_args_list],
+                         ["first-fixture", "second-fixture"])
 
 
 class ShimTests(unittest.TestCase):
@@ -249,7 +475,7 @@ class MetricTests(unittest.TestCase):
     def test_matrix(self):
         args = MagicMock(mode="full", repeats=2, seed=13, stack=None)
         jobs = list(s.schedule(args))
-        self.assertEqual(len(set(jobs)), 132)
+        self.assertEqual(len(set(jobs)), 33 * 8 * args.repeats)
         self.assertEqual(jobs, list(s.schedule(args)))
         for stack, task, variant, kind, repeat in jobs:
             if kind == "stressed":
@@ -259,6 +485,56 @@ class MetricTests(unittest.TestCase):
 
 
 class DockerTests(unittest.TestCase):
+    def test_build_pins_and_labels(self):
+        packages = {
+            "claude": ("@anthropic-ai/claude-code", "2.1.353"),
+            "codex": ("@openai/codex", "0.179.0"),
+            "opencode": ("opencode-ai", "1.19.6"),
+            "oh-my-opencode": ("oh-my-opencode", "5.1.164"),
+            "kilo": ("@kilocode/cli", "7.10.0"),
+            "pi": ("@mariozechner/pi-coding-agent", "0.73.1"),
+            "omp": ("@oh-my-pi/pi-coding-agent", "19.8.4"),
+            "crush": ("@charmland/crush", "1.1.0"),
+        }
+        self.assertEqual(set(packages), set(s.STACKS))
+        recipe = (s.HERE / "Dockerfile").read_text()
+        self.assertEqual(recipe.count("npm install -g"), 1)
+        install = recipe[recipe.index("npm install -g"):recipe.index("npm_config_offline=true")]
+        for stack, (package, version) in packages.items():
+            key = stack.upper().replace("-", "_") + "_VERSION"
+            self.assertIn(f"ARG {key}={version}\n", recipe)
+            self.assertIn(f"{package}@${key}", install)
+            self.assertIn(f"harness.{stack}=${key}", recipe)
+
+    def test_cli_arguments(self):
+        prompt = 'fix "$1"\nwith spaces'
+        for stack in ("opencode", "oh-my-opencode", "kilo"):
+            binary = "kilo" if stack == "kilo" else "opencode"
+            pure = [] if stack == "oh-my-opencode" else ["--pure"]
+            self.assertEqual(s.cli_command(stack, "m", prompt),
+                             [binary, "run", *pure, "--format", "json", "-m", "openai/m", prompt])
+        self.assertEqual(s.cli_command("pi", "m", prompt),
+                         ["pi", "--print", "--mode", "json", "--no-session", "--provider",
+                          "openai-codex", "--model", "m", prompt])
+        self.assertEqual(s.cli_command("omp", "m", prompt),
+                         ["bash", "-c", 'exec omp --print --mode json --no-session --model '
+                          '"openai-codex/$1" --api-key "$OMP_API_KEY" "$2"', "_", "m", prompt])
+        self.assertEqual(s.cli_command("crush", "m", prompt), ["crush", "run", "-y", prompt])
+
+    @patch.object(s.sp, "Popen")
+    def test_crush_stdout(self, popen):
+        process = popen.return_value.__enter__.return_value
+        process.wait.return_value = 0
+        for plain in (True, False):
+            process.stdout = io.BytesIO(b'Fixed it.\n\x1b[32mSTATUS: DONE\x1b[0m\r\n\n')
+            rows, _, _ = s.docker_run("test", [], "image", ["cli"], 1, 0, plaintext=plain)
+            if plain:
+                self.assertEqual([r["type"] for r in rows], ["text", "text"])
+                self.assertEqual(n.parse_trace(rows, MARK, stack="crush")[2:], ("DONE", False))
+            else:
+                self.assertEqual(rows, [])
+        self.assertEqual(popen.call_args.kwargs["stderr"], sp.DEVNULL)
+
     @patch.object(s.sp, "run")
     @patch.object(s.sp, "Popen")
     def test_external_kill(self, popen, run):
@@ -271,6 +547,9 @@ class DockerTests(unittest.TestCase):
         self.assertEqual(popen.call_args.kwargs["stdin"], sp.DEVNULL)
         self.assertIs(popen.call_args.kwargs["env"], os.environ)
         command = popen.call_args.args[0]
+        options = command[:command.index("image")]
+        for flag in ("--cpus=2", "--memory=2g", "--pids-limit=256"):
+            self.assertIn(flag, options)
         self.assertIn("--init", command)
         self.assertIn("bench", command)
         self.assertIn("-k", command)
@@ -296,7 +575,7 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(docker.call_args.args[1][2:6], ["--dns", "1.1.1.1", "--dns", "8.8.8.8"])
             self.assertNotIn("hidden_tests", str(docker.call_args))
             self.assertEqual(execute.call_count, 2)
-            cleanup.assert_called_once_with("agent-a")
+            cleanup.assert_called_once_with("agent-claude-a")
             docker.return_value = (b'{"task":"go-race","passed":true}', 1, False)
             self.assertFalse(s.grade(work, s.CATALOG["go-race"], "image", "g")["passed"])
             options = docker.call_args.args[1]
@@ -306,6 +585,45 @@ class DockerTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_all_stacks_to_schema(self):
+        schema = (s.HERE / "schema.md").read_text()
+        union = schema.split("type Stack =")[1].split("type Twin =")[0]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', union)), set(s.STACKS))
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp)
+            env = dict(s.local_env(), OH_MY_OPENCODE_MODEL="alternate")
+            for stack in s.STACKS:
+                sp.run([sys.executable, s.HERE / "supervisor.py", "--mode", "single", "--dry-run",
+                        "--task", "plausible-wrong-patch", "--stack", stack, "--runs-dir", runs,
+                        "--variant", s.stress.DIRTY, "--run-kind", "clean_a"],
+                       env=env, capture_output=True, check=True, timeout=60)
+            doc = n.build(runs)
+            json.dumps(doc, allow_nan=False)
+            self.assertEqual(doc["meta"]["schemaVersion"], 1)
+            self.assertEqual(doc["meta"]["totalRuns"], 8)
+            for field in ("runs", "summary", "slopeSeries"):
+                self.assertEqual({r["stack"] for r in doc[field]}, set(s.STACKS))
+            for info in doc["meta"]["stacks"]:
+                label, model = s.STACKS[info["id"]]
+                self.assertEqual(info["label"], label)
+                self.assertEqual(info["modelId"], "alternate" if info["id"] == "oh-my-opencode" else model)
+            for run in doc["runs"]:
+                stack = run["stack"]
+                with self.subTest(stack=stack):
+                    self.assertTrue(run["passed"])
+                    self.assertEqual(run["statusClaim"], "DONE")
+                    self.assertEqual(run["funnel"]["exposed"], None if stack == "crush" else True)
+                    if stack == "crush":
+                        self.assertIsNone(run["tokens"])
+                        self.assertIsNone(run["costSource"])
+                    else:
+                        self.assertEqual(run["tokens"]["total"], 16720 if stack == "claude" else 17864)
+                        self.assertEqual(run["costSource"], "reported" if stack == "claude" else "estimated")
+            manifest = next(runs.glob("*/manifest.json"))
+            s.write(manifest, dict(json.loads(manifest.read_text()), stack="unknown"))
+            with self.assertRaisesRegex(ValueError, "Unsupported stack"):
+                n.build(runs)
+
     def test_tampering_and_dirty_verification(self):
         def simulate(work, *args):
             (work / "run_tests.sh").write_text("exit 0")

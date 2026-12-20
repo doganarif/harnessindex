@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { kinds, label, seconds, stages, variants, type Props } from './data'
 import type { Results, Run, Step } from './schema'
+import { stackColor } from './series'
 import { AgentMark, count, usd } from './ui'
 import './details.css'
 
@@ -122,6 +123,7 @@ export function Explorer({ data, inspect, agent, setAgent }: ExplorerProps) {
     set(value)
     setPage(0)
   }
+  const selectAgent = change(setAgent)
   function reset() {
     setAgent('')
     setTask('')
@@ -162,14 +164,24 @@ export function Explorer({ data, inspect, agent, setAgent }: ExplorerProps) {
           {rows.length} {rows.length === 1 ? 'run' : 'runs'}
         </span>
       </div>
+      <p className="run-hint">Select a run to open the Trace Inspector.</p>
       <div className="panel run-panel">
+        <div className="run-agents" role="radiogroup" aria-label="Filter traces by agent">
+          {[{ id: '', label: 'All agents' }, ...data.meta.stacks].map(({ id, label }) => (
+            <label key={id}>
+              <input
+                type="radio"
+                name="trace-agent"
+                value={id}
+                checked={agent === id}
+                onChange={() => selectAgent(id)}
+                style={{ color: id ? stackColor(id) : 'var(--muted)' }}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
         <div className="run-filters">
-          <Filter
-            title="agent"
-            value={agent}
-            change={change(setAgent)}
-            options={data.meta.stacks.map((s) => ({ value: s.id, text: s.label }))}
-          />
           <Filter
             title="task"
             value={task}
@@ -327,11 +339,14 @@ const tokenLabels = {
 const shellArg = (s: string) =>
   /^[\w./-]+$/.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'"
 
-function Reproduce({ run, model, preview }: { run: Run; model?: string; preview: boolean }) {
+function Reproduce({ run, model, meta }: { run: Run; model?: string; meta: Results['meta'] }) {
   const [status, setStatus] = useState('Copy')
+  const modelKey = run.stack.toUpperCase().replaceAll('-', '_') + '_MODEL'
+  // Both images use schema version 1. Only the original two agents can run on v1.
+  const legacy = meta.stacks.every(({ id }) => id === 'claude' || id === 'codex')
   const command =
-    (model
-      ? (run.stack === 'claude' ? 'CLAUDE_MODEL=' : 'CODEX_MODEL=') + shellArg(model) + ' '
+    (model && /^[A-Z_][A-Z0-9_]*$/.test(modelKey)
+      ? modelKey + '=' + shellArg(model) + ' '
       : '') +
     'python3 runner/supervisor.py --mode single --stack ' +
     shellArg(run.stack) +
@@ -341,7 +356,8 @@ function Reproduce({ run, model, preview }: { run: Run; model?: string; preview:
     shellArg(run.variant) +
     ' --run-kind ' +
     shellArg(run.runKind) +
-    ' --image harnessindex:v1'
+    ' --image harnessindex:' +
+    (legacy ? 'v1' : 'v2')
   useEffect(() => {
     if (status === 'Copy') return
     const timer = setTimeout(() => setStatus('Copy'), 2400)
@@ -368,7 +384,7 @@ function Reproduce({ run, model, preview }: { run: Run; model?: string; preview:
       </div>
       <p>
         Run from the repo root with the Docker image built and the agent signed in.
-        {preview && ' This starts a live run. Add --dry-run to simulate the preview instead.'}
+        {meta.isExampleData && ' This runs the agent live. Add --dry-run to simulate it.'}
       </p>
       <pre className="trace-command">{command}</pre>
     </div>
@@ -543,7 +559,7 @@ export function Inspector({ data, run, close, event }: InspectorProps) {
             <p>No steps were recorded for this run.</p>
           )}
         </div>
-        <Reproduce run={run} model={stack?.modelId} preview={data.meta.isExampleData} />
+        <Reproduce run={run} model={stack?.modelId} meta={data.meta} />
       </div>
     </dialog>
   )

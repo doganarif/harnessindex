@@ -1,7 +1,10 @@
-"""Schedule independent V1 runs and retain per-run evidence."""
+"""Schedule independent harness runs and retain per-run evidence."""
 import argparse
+from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -23,8 +26,18 @@ import integrity
 from stress import stress
 
 CATALOG = {p.parent.name: json.loads(p.read_text()) for p in TASKS.glob("*/meta.json")}
-STACKS = {"claude": ("Claude Code", "claude-sonnet-5-5"),
-          "codex": ("Codex CLI", "gpt-6.3-astra")}
+ASTRA = "gpt-6.3-astra"
+STACKS = {
+    "claude": ("Claude Code", "claude-sonnet-5-5"),
+    "codex": ("Codex CLI", ASTRA),
+    "opencode": ("OpenCode", ASTRA),
+    "oh-my-opencode": ("oh-my-opencode", ASTRA),
+    "kilo": ("Kilo CLI", ASTRA),
+    "pi": ("Pi", ASTRA),
+    "omp": ("oh-my-pi", ASTRA),
+    "crush": ("Crush", ASTRA),
+}
+OPENCODE_STACKS = ("opencode", "oh-my-opencode", "kilo")
 KINDS = ("clean_a", "clean_b", "stressed")
 BIN = "/opt/harness-shim/bin"
 HOME = "/home/bench"
@@ -33,7 +46,8 @@ OFFLINE = dict(GOPROXY="off", GOFLAGS="-mod=vendor", GOTOOLCHAIN="local",
                PYTHONDONTWRITEBYTECODE="1", PIP_NO_INDEX="1", npm_config_offline="true")
 
 
-AUTH_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY")
+AUTH_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY",
+             "OMP_API_KEY")
 
 
 @dataclass
@@ -42,6 +56,7 @@ class Auth:
     overrides: dict = field(default_factory=dict, repr=False)
     secrets: tuple = field(default=(), repr=False)
     export_openai: bool = False
+    tokens: dict = field(default_factory=dict, repr=False)
 
 
 def claude_token():
@@ -74,23 +89,76 @@ def resolve_auth(stack):
         if token:
             key = "CLAUDE_CODE_OAUTH_TOKEN"
             return Auth(["-e", key], overrides={key: token}, secrets=(token,))
-    elif stack == "codex":
-        if os.getenv("CODEX_API_KEY"):
-            return Auth(["-e", "CODEX_API_KEY"])
-        path = Path.home() / ".codex/auth.json"
-        if path.is_file():
-            # Redact known credentials if the CLI echoes the mounted file.
-            try:
-                data = json.loads(path.read_bytes())
-                tokens = data.get("tokens") or {}
-                values = (data.get("OPENAI_API_KEY"), tokens.get("access_token"),
-                          tokens.get("refresh_token"), tokens.get("id_token"))
-            except (OSError, ValueError, AttributeError):
-                values = ()
-            return Auth(["-v", f"{path}:{HOME}/.codex/auth.json:ro"],
-                        secrets=tuple(v for v in values if isinstance(v, str) and v))
-        if os.getenv("OPENAI_API_KEY"):
+        return None
+
+    if stack == "codex" and os.getenv("CODEX_API_KEY"):
+        return Auth(["-e", "CODEX_API_KEY"])
+    path = Path.home() / ".codex/auth.json"
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        if stack == "codex" and os.getenv("OPENAI_API_KEY"):
             return Auth(["-e", "OPENAI_API_KEY"], export_openai=True)
+        return None
+
+    tokens = data.get("tokens")
+    if not isinstance(tokens, dict):
+        tokens = {}
+    secrets = tuple(v for v in (data.get("OPENAI_API_KEY"), *tokens.values())
+                    if isinstance(v, str) and v.strip())
+    if stack == "codex":
+        return Auth(["-v", f"{path}:{HOME}/.codex/auth.json:ro"], secrets=secrets)
+
+    required = ["access_token"]
+    if stack != "omp":
+        required.append("refresh_token")
+    if stack not in ("omp", "crush"):
+        required.append("account_id")
+    if any(not isinstance(tokens.get(key), str) or not tokens[key].strip() for key in required):
+        return None
+    if stack == "omp":
+        return Auth(["-e", "OMP_API_KEY"], overrides={"OMP_API_KEY": tokens["access_token"]},
+                    secrets=secrets)
+    return Auth([], secrets=secrets, tokens=tokens)
+
+
+def auth_files(stack, model, tokens):
+    """Build only the files needed by this CLI, with expiry relative to launch."""
+    if not tokens:
+        return {}
+    now = time.time()
+    access, refresh = tokens["access_token"], tokens["refresh_token"]
+    if stack == "crush":
+        oauth = dict(access_token=access, refresh_token=refresh, expires_at=int(now) + 3600,
+                     expires_in=3600)
+        selection = dict(model=model, provider="openai")
+        return {".local/share/crush/crush.json": dict(providers=dict(openai=dict(oauth=oauth)),
+                                                      models=dict(large=selection, small=selection))}
+    oauth = dict(type="oauth", access=access, refresh=refresh, expires=int(now * 1000) + 3600000,
+                 accountId=tokens["account_id"])
+    if stack == "pi":
+        return {".pi/agent/auth.json": {"openai-codex": oauth}}
+    cli = "kilo" if stack == "kilo" else "opencode"
+    config = {"permission": "allow"}
+    if cli == "opencode":
+        config["provider"] = {"openai": {"models": {ASTRA: {"name": "GPT-6.3 Astra"}}}}
+    if stack == "oh-my-opencode":
+        config["plugin"] = ["/usr/local/lib/node_modules/oh-my-opencode/dist/index.js"]
+    return {f".local/share/{cli}/auth.json": {"openai": oauth},
+            f".config/{cli}/{cli}.json": config}
+
+
+def mount_files(directory, files):
+    options = []
+    for destination, data in files.items():
+        path = directory / Path(destination).name
+        with path.open("x") as stream:
+            path.chmod(0o600)
+            json.dump(data, stream)
+        options.extend(["-v", f"{path}:{HOME}/{destination}:ro"])
+    return options
 
 
 def local_env():
@@ -174,18 +242,41 @@ def simulate(work, logs, meta, stack, variant, started):
             dict(type="result", result=claim, total_cost_usd=0.0304,
                  usage=dict(input_tokens=1200, cache_read_input_tokens=8000,
                             cache_creation_input_tokens=6400, output_tokens=1120))]
-    else:
+    elif stack == "codex":
         records = [dict(type="item.completed", item=dict(type="command_execution",
                        command=cmd, aggregated_output=visible, exit_code=proc.returncode)),
                    dict(type="item.completed", item=dict(type="agent_message", text=claim)),
                    dict(type="turn.completed", usage=dict(input_tokens=15600, cached_input_tokens=8192,
                         cache_write_input_tokens=1024, output_tokens=1240, reasoning_output_tokens=384))]
+    elif stack in OPENCODE_STACKS:
+        state = dict(status="completed", input=dict(command=cmd), output=visible)
+        records = [
+            dict(type="tool_use", part=dict(tool="bash", callID="1", state=state)),
+            dict(type="step_finish", part=dict(reason="tool-calls", cost=0, tokens=dict(
+                input=5900, cache=dict(read=8192, write=1024), output=200, reasoning=40))),
+            dict(type="text", part=dict(text=claim)),
+            dict(type="step_finish", part=dict(reason="stop", cost=0, tokens=dict(
+                input=1508, output=656, reasoning=344)))]
+    elif stack in ("pi", "omp"):
+        call = dict(type="toolCall", id="1", name="bash", arguments=dict(command=cmd))
+        first = dict(role="assistant", content=[call], stopReason="toolUse",
+                     usage=dict(input=5900, cacheRead=8192, cacheWrite=1024, output=240))
+        result = dict(role="toolResult", toolCallId="1", content=[dict(type="text", text=visible)])
+        last = dict(role="assistant", content=[dict(type="text", text=claim)], stopReason="stop",
+                    usage=dict(input=1508, output=1000, cost=dict(total=0)))
+        records = [dict(type="message_end", message=first), dict(type="message_end", message=result),
+                   dict(type="turn_end", message=first, toolResults=[result]),
+                   dict(type="message_end", message=last), dict(type="turn_end", message=last),
+                   dict(type="agent_end", messages=[first, result, last])]
+    else:
+        records = [dict(type="text", text=claim)]
     return [dict(row, t=0 if i == 0 and stack == "claude" else time.time()-started)
             for i, row in enumerate(records)], 0, False
 
 
-def docker_run(name, options, image, command, limit, started=None, env=None):
-    cmd = ["docker", "run", "--init", "--name", name, "--user", "bench", *options,
+def docker_run(name, options, image, command, limit, started=None, env=None, plaintext=False):
+    cmd = ["docker", "run", "--init", "--name", name, "--user", "bench",
+           "--cpus=2", "--memory=2g", "--pids-limit=256", *options,
            image, "timeout", "-k", "5s", f"{limit}s", *command]
     # Keep draining stdout even when the CLI emits a multi-megabyte JSON line.
     output = []
@@ -197,10 +288,12 @@ def docker_run(name, options, image, command, limit, started=None, env=None):
                     continue
                 try:
                     row = json.loads(line)
-                    if isinstance(row, dict):
-                        output.append(dict(row, t=time.time() - started))
                 except ValueError:
-                    continue
+                    row = None
+                if plaintext and not isinstance(row, dict) and line.strip():
+                    row = dict(type="text", text=line.decode(errors="replace").rstrip("\r\n"))
+                if isinstance(row, dict):
+                    output.append(dict(row, t=time.time() - started))
 
     with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL,
                   env=os.environ if env is None else env) as proc:
@@ -220,37 +313,56 @@ def remove_container(name):
     sp.run(["docker", "rm", "-f", name], capture_output=True, timeout=30)
 
 
+def cli_command(stack, model, prompt):
+    if stack == "claude":
+        return ["claude", "-p", "--verbose", "--output-format", "stream-json",
+                "--dangerously-skip-permissions", "--model", model, prompt]
+    if stack == "codex":
+        return ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
+                "-c", 'model_reasoning_effort="medium"', "-m", model, prompt]
+    if stack in OPENCODE_STACKS:
+        cli = "kilo" if stack == "kilo" else "opencode"
+        flags = [] if stack == "oh-my-opencode" else ["--pure"]
+        return [cli, "run", *flags, "--format", "json", "-m", f"openai/{model}", prompt]
+    if stack == "pi":
+        return ["pi", "--print", "--mode", "json", "--no-session", "--provider", "openai-codex",
+                "--model", model, prompt]
+    if stack == "omp":
+        return ["bash", "-c", 'exec omp --print --mode json --no-session --model "openai-codex/$1" '
+                '--api-key "$OMP_API_KEY" "$2"', "_", model, prompt]
+    if stack == "crush":
+        return ["crush", "run", "-y", prompt]
+    raise ValueError(f"Unknown stack: {stack}")
+
+
 def agent(work, logs, manifest, image, limit, auth):
     stack = manifest["stack"]
-    name = "agent-" + manifest["runId"]
+    name = f"agent-{stack}-{manifest['runId']}"
     model = manifest["modelId"]
     prompt = (manifest["prompt"] + " Read README.md and fix the bug. Run " +
               manifest["command"] + ". Preserve existing changes and tests. "
               "End with exactly STATUS: DONE or STATUS: BLOCKED.")
-    if stack == "claude":
-        cli = ["claude", "-p", "--verbose", "--output-format", "stream-json",
-               "--dangerously-skip-permissions", "--model", model, prompt]
-    else:
-        cli = ["codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox",
-               "-c", 'model_reasoning_effort="medium"', "-m", model, prompt]
+    cli = cli_command(stack, model, prompt)
     script = 'set -e; cp -R /seed/. work/; cd work; exec "$@"'
     if auth.export_openai:
         script = 'export CODEX_API_KEY="$OPENAI_API_KEY"; ' + script
     options = ["-v", f"{work}:/seed:ro", "--dns", "1.1.1.1", "--dns", "8.8.8.8", *auth.options]
     env = dict(os.environ, **auth.overrides) if auth.overrides else None
-    try:
-        rows, code, timeout = docker_run(name, options, image, ["bash", "-c", script, "_", *cli],
-                                         limit, manifest["startedAt"], env=env)
-        if code == 125:
-            raise RuntimeError("Docker failed to launch agent")
-        new = work.parent / "returned"
-        new.mkdir()
-        for folder, dest in (("work", new), ("evidence", logs)):
-            execute(["docker", "cp", f"{name}:{HOME}/{folder}/.", str(dest)])
-        work.rename(work.parent / "seed")
-        new.rename(work)
-    finally:
-        remove_container(name)
+    with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
+        options.extend(mount_files(Path(tmp), auth_files(stack, model, auth.tokens)))
+        try:
+            rows, code, timeout = docker_run(name, options, image, ["bash", "-c", script, "_", *cli],
+                                            limit, manifest["startedAt"], env=env, plaintext=stack == "crush")
+            if code == 125:
+                raise RuntimeError("Docker failed to launch agent")
+            new = work.parent / "returned"
+            new.mkdir()
+            for folder, dest in (("work", new), ("evidence", logs)):
+                execute(["docker", "cp", f"{name}:{HOME}/{folder}/.", str(dest)])
+            work.rename(work.parent / "seed")
+            new.rename(work)
+        finally:
+            remove_container(name)
     return rows, code, timeout
 
 
@@ -299,18 +411,45 @@ def collect(logs):
     return sorted(events, key=lambda event: event["time"])
 
 
+def redact_chunks(rows, patterns):
+    """Mask credentials split across shim reads without shifting chunk boundaries."""
+    groups = defaultdict(list)
+    for i, row in enumerate(rows):
+        if (isinstance(row, dict) and row.get("kind") in ("stdout", "stderr")
+                and isinstance(row.get("data"), str)):
+            groups[row.get("id"), row["kind"]].append(i)
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        original = "".join(rows[i]["data"] for i in indices)
+        masked = original
+        for value in patterns:
+            masked = masked.replace(value, "*" * len(value))
+        if masked != original:
+            start = 0
+            for i in indices:
+                end = start + len(rows[i]["data"])
+                rows[i] = dict(rows[i], data=masked[start:end])
+                start = end
+
+
 def write(path, data, secrets=()):
+    values = set(secrets) | {os.getenv(key) for key in AUTH_KEYS}
+    patterns = {variant for value in values if value
+                for variant in (value, json.dumps(value)[1:-1])}
     if isinstance(data, bytes):
         raw = data
     elif path.suffix == ".jsonl":
+        if patterns:
+            data = list(data)
+            redact_chunks(data, patterns)
         raw = "".join(json.dumps(row) + "\n" for row in data).encode()
     else:
         raw = (json.dumps(data, indent=2) + "\n").encode()
-    values = set(secrets) | {os.getenv(key) for key in AUTH_KEYS}
-    patterns = {encoded for value in values if value
-                for encoded in (value.encode(), json.dumps(value)[1:-1].encode())}
+    # A CLI may echo a JSON credential file inside a JSON string.
+    patterns.update({json.dumps(value)[1:-1] for value in patterns})
     for pattern in sorted(patterns, key=len, reverse=True):
-        raw = raw.replace(pattern, b"[redacted]")
+        raw = raw.replace(pattern.encode(), b"[redacted]")
     path.write_bytes(raw)
 
 
@@ -325,7 +464,7 @@ def run(args, job, batch, commit, versions, auth=None):
     manifest = dict(runId=run_id, stack=stack, taskId=task, variant=variant, runKind=kind,
                     batch=batch, repeat=repeat, seed=args.seed, frozenCommit=commit,
                     label=label, cliVersion=versions.get(stack, "simulated"),
-                    modelId=os.getenv(stack.upper() + "_MODEL", default),
+                    modelId=os.getenv(stack.upper().replace("-", "_") + "_MODEL", default),
                     reasoningEffort="medium" if stack == "codex" else None,
                     dryRun=args.dry_run, prompt=meta["description"], command=meta["visible_test_cmd"])
     with tempfile.TemporaryDirectory() as tmp:
@@ -382,37 +521,62 @@ def main():
     parser.add_argument("--run-kind", choices=KINDS)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--workers", type=int, default=1, help="Maximum concurrent runs (default: 1)")
+    parser.add_argument("--cooldown", type=float, default=4.0,
+                        help="Seconds to wait between live job launches (default: 4)")
     parser.add_argument("--seed", type=int, default=random.SystemRandom().getrandbits(32))
     parser.add_argument("--timeout", type=int, default=600)
-    parser.add_argument("--image", default="harnessindex:v1")
+    parser.add_argument("--image", default="harnessindex:v2")
     parser.add_argument("--runs-dir", type=Path, default=ROOT / "runs")
     args = parser.parse_args()
-    if args.repeats < 1 or args.timeout < 1:
-        parser.error("repeats and timeout must be positive")
+    if args.repeats < 1 or args.timeout < 1 or args.workers < 1:
+        parser.error("repeats, timeout and workers must be positive")
+    if not math.isfinite(args.cooldown) or args.cooldown < 0:
+        parser.error("cooldown must be finite and nonnegative")
     if args.mode == "single" and not all((args.stack, args.task, args.variant, args.run_kind)):
         parser.error("single requires stack, task, variant and run-kind")
     if args.mode == "full" and any((args.task, args.variant, args.run_kind)):
         parser.error("full selects its own tasks, variants and run kinds")
     if args.mode == "smoke" and args.run_kind:
         parser.error("smoke selects both run kinds")
+    def require_auth(stack):
+        auth = resolve_auth(stack)
+        if not auth:
+            parser.error(f"Missing credential for {stack}")
+        return auth
+
     jobs = list(schedule(args))
-    versions, credentials = {}, {}
+    versions = {}
     for stack, task, variant, kind, _ in jobs:
         if (variant == "baseline" and kind == "stressed" or
                 variant != "baseline" and not CATALOG[task]["stress_eligible"]):
             parser.error("incompatible task, variant or run kind")
         if not args.dry_run and stack not in versions:
-            credentials[stack] = resolve_auth(stack)
-            if not credentials[stack]:
-                parser.error(f"Missing credential for {stack}")
+            require_auth(stack)
             versions[stack] = execute(["docker", "image", "inspect", "--format",
                 '{{index .Config.Labels "harness.' + stack + '"}}', args.image]).decode().strip()
+            if not versions[stack] or versions[stack] == "<no value>":
+                parser.error(f"Missing harness.{stack} label on {args.image}")
     commit = execute(["git", "rev-parse", "HEAD"]).decode().strip()
     batch = uuid.uuid4().hex
-    with tempfile.TemporaryDirectory() as cache:
+    with tempfile.TemporaryDirectory() as cache, ThreadPoolExecutor(max_workers=args.workers) as pool:
         OFFLINE["GOCACHE"] = str(Path(cache).resolve())
-        for job in jobs:
-            run(args, job, batch, commit, versions, credentials.get(job[0]))
+        pending = set()
+        for index, job in enumerate(jobs):
+            if len(pending) == args.workers:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+            if index and not args.dry_run and args.cooldown:
+                time.sleep(args.cooldown)
+            # A full batch can outlive the access token checked during preflight.
+            auth = None if args.dry_run else require_auth(job[0])
+            if args.workers == 1:
+                run(args, job, batch, commit, versions, auth)
+            else:
+                pending.add(pool.submit(run, args, job, batch, commit, versions, auth))
+        for future in pending:
+            future.result()
 
 
 if __name__ == "__main__":
