@@ -75,6 +75,7 @@ function Header({ preview }: { preview: boolean }) {
               {title}
             </a>
           ))}
+          <a href="/book">Field Guide</a>
         </nav>
         {preview && (
           <span

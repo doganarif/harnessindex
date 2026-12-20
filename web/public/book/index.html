@@ -1,0 +1,2566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Harness Anti-Patterns: What Actually Moves Coding Agent Scores</title>
+  <meta name="author" content="Arif Dogan" />
+  <meta name="description" content="A field guide to coding agent harness engineering backed by 264 containerized benchmark runs from harnessindex.dev." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #faf9f6;
+      --surface: #ffffff;
+      --stone: #f5f3ee;
+      --stone-deep: #ece9e1;
+      --ink: #1c1d20;
+      --ink-soft: #373a40;
+      --muted: #5c626e;
+      --faint: #8a909b;
+      --rule: #e4e1d8;
+      --accent: #b84a27;
+      --accent-soft: #fbf3ef;
+      --accent-border: #e9cfc5;
+      --bad: #a63429;
+      --bad-soft: #fdf2f1;
+      --bad-border: #f0cbc7;
+      --good: #1e6b47;
+      --good-soft: #eef7f2;
+      --good-border: #c5e3d2;
+      --serif: "Source Serif Pro", "Source Serif 4", "IBM Plex Serif", Georgia, serif;
+      --sans: "Inter", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+      --sidebar-w: 256px;
+      --prose-w: 680px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 1.08rem;
+      line-height: 1.72;
+      color: var(--ink);
+      background: var(--bg);
+    }
+
+    /* Top Reading Progress Bar (Web only) */
+    .progress-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 0%;
+      height: 3px;
+      background: var(--accent);
+      z-index: 1000;
+      transition: width 80ms linear;
+    }
+
+    /* Mobile Header Bar (Web only) */
+    .mobile-bar {
+      display: none;
+      position: sticky;
+      top: 0;
+      z-index: 900;
+      background: rgba(250, 249, 246, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--rule);
+      padding: 0.7rem 1.25rem;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--sans);
+    }
+
+    .mobile-brand {
+      font-size: 0.85rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+    }
+
+    .mobile-toggle {
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.35rem 0.75rem;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    /* Desktop Layout Shell */
+    .app-shell {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Left Sticky Sidebar (Web only) */
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      padding: 2rem 1.25rem 1.5rem;
+      border-right: 1px solid var(--rule);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      overflow-y: auto;
+      font-family: var(--sans);
+    }
+
+    .sidebar-brand {
+      margin-bottom: 1.5rem;
+      padding-bottom: 1.1rem;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .sidebar-kicker {
+      font-size: 0.65rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 0.3rem;
+    }
+
+    .sidebar-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      line-height: 1.28;
+      color: var(--ink);
+      letter-spacing: -0.015em;
+    }
+
+    .sidebar-back {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-decoration: none;
+      margin-bottom: 0.65rem;
+      transition: color 140ms ease;
+    }
+
+    .sidebar-back:hover {
+      color: var(--accent);
+    }
+
+    .sidebar-meta a {
+      color: inherit;
+      text-decoration: none;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .sidebar-meta a:hover {
+      color: var(--ink);
+      border-bottom-color: var(--ink);
+    }
+
+    .sidebar-author {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+    }
+
+    .nav-link {
+      display: flex;
+      align-items: baseline;
+      gap: 0.6rem;
+      padding: 0.45rem 0.6rem;
+      border-radius: 6px;
+      text-decoration: none;
+      color: var(--muted);
+      font-size: 0.8rem;
+      line-height: 1.35;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .nav-link:hover {
+      background: var(--stone);
+      color: var(--ink);
+    }
+
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .nav-num {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--faint);
+      min-width: 1.3rem;
+    }
+
+    .nav-link.active .nav-num {
+      color: var(--accent);
+    }
+
+    .sidebar-actions {
+      padding-top: 1rem;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .btn-pdf {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      padding: 0.52rem 0.85rem;
+      border-radius: 6px;
+      background: var(--ink);
+      color: #ffffff;
+      text-decoration: none;
+      font-family: var(--sans);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: -0.005em;
+      transition: opacity 150ms ease;
+    }
+
+    .btn-pdf:hover {
+      opacity: 0.88;
+    }
+
+    .sidebar-meta {
+      font-size: 0.7rem;
+      color: var(--faint);
+      text-align: center;
+    }
+
+    /* Main Editorial Column */
+    .book-main {
+      flex: 1;
+      min-width: 0;
+      padding: 3.5rem 2.5rem 6rem;
+    }
+
+    .book-column {
+      max-width: var(--prose-w);
+      margin: 0 auto;
+    }
+
+    /* Cover Section */
+    .cover-page {
+      padding: 3.25rem 0 3.75rem;
+      border-bottom: 1px solid var(--rule);
+      margin-bottom: 3.5rem;
+    }
+
+    .cover-accent-bar {
+      width: 44px;
+      height: 3.5px;
+      background: var(--accent);
+      border-radius: 2px;
+      margin-bottom: 1.6rem;
+    }
+
+    .cover-eyebrow {
+      font-family: var(--sans);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 1.1rem;
+    }
+
+    h1.cover-title {
+      font-family: var(--sans);
+      font-size: 3.1rem;
+      font-weight: 800;
+      line-height: 1.06;
+      letter-spacing: -0.035em;
+      color: var(--ink);
+      margin: 0 0 0.85rem;
+    }
+
+    .cover-subtitle {
+      font-family: var(--serif);
+      font-size: 1.38rem;
+      font-weight: 400;
+      line-height: 1.42;
+      color: var(--muted);
+      margin: 0 0 2.5rem;
+      max-width: none;
+    }
+
+    .cover-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.85rem;
+      padding: 1.15rem 1.25rem;
+      background: var(--stone);
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      margin-bottom: 2.5rem;
+      font-family: var(--sans);
+    }
+
+    .cover-stat-val {
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .cover-stat-lbl {
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-top: 0.12rem;
+    }
+
+    .cover-author {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 1.5rem;
+      flex-wrap: wrap;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--rule);
+      font-family: var(--sans);
+    }
+
+    .author-name {
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .author-role {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 0.12rem;
+    }
+
+    .author-links {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 0.3rem;
+    }
+
+    .cover-commit {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--faint);
+      text-align: right;
+      line-height: 1.6;
+    }
+
+    /* Editorial Table of Contents */
+    .toc-page {
+      padding: 0 0 3.5rem;
+      border-bottom: 1px solid var(--rule);
+      margin-bottom: 4rem;
+    }
+
+    .toc-eyebrow {
+      font-family: var(--sans);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 0.4rem;
+    }
+
+    .toc-heading {
+      font-family: var(--sans);
+      font-size: 1.65rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      margin: 0 0 1.5rem;
+      color: var(--ink);
+    }
+
+    .toc-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .toc-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 1.1rem;
+      padding: 0.9rem 0.5rem;
+      border-top: 1px solid var(--rule);
+      text-decoration: none;
+      color: inherit;
+      transition: background 120ms ease;
+    }
+
+    .toc-row:last-child {
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .toc-row:hover {
+      background: var(--stone);
+    }
+
+    .toc-num {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--accent);
+      min-width: 1.8rem;
+      padding-top: 0.16rem;
+    }
+
+    .toc-body {
+      display: flex;
+      flex-direction: column;
+      gap: 0.18rem;
+    }
+
+    .toc-title {
+      font-family: var(--sans);
+      font-size: 0.96rem;
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+
+    .toc-desc {
+      font-family: var(--sans);
+      font-size: 0.8rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Chapters & Headings */
+    .chapter {
+      margin-bottom: 4.5rem;
+      scroll-margin-top: 2rem;
+    }
+
+    .chapter-header {
+      margin-bottom: 2rem;
+    }
+
+    .chapter-eyebrow {
+      font-family: var(--sans);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 0.45rem;
+    }
+
+    h2.chapter-title {
+      font-family: var(--sans);
+      font-size: 1.95rem;
+      font-weight: 800;
+      line-height: 1.18;
+      letter-spacing: -0.028em;
+      color: var(--ink);
+      margin: 0 0 1rem;
+    }
+
+    .chapter-rule {
+      width: 36px;
+      height: 3px;
+      background: var(--accent);
+      border-radius: 2px;
+    }
+
+    h3 {
+      font-family: var(--sans);
+      font-size: 1.24rem;
+      font-weight: 700;
+      line-height: 1.3;
+      letter-spacing: -0.018em;
+      color: var(--ink);
+      margin: 2.35rem 0 0.65rem;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    /* Anti-Pattern Sub-Headers */
+    .ap-divider {
+      height: 1px;
+      background: var(--rule);
+      margin: 2.75rem 0 2.25rem;
+    }
+
+    .ap-header {
+      margin: 0.25rem 0 0.9rem;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .ap-badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 0.18rem 0.55rem;
+      border-radius: 4px;
+      margin-bottom: 0.5rem;
+    }
+
+    h3.ap-title {
+      margin: 0;
+      font-size: 1.28rem;
+      line-height: 1.28;
+    }
+
+    /* Prose & Lists */
+    p {
+      margin: 0 0 1.05rem;
+      color: var(--ink);
+    }
+
+    strong {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-decoration-color: var(--accent-border);
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      text-decoration-color: var(--accent);
+    }
+
+    ul, ol {
+      margin: 0.6rem 0 1.25rem;
+      padding-left: 1.35rem;
+    }
+
+    li {
+      margin-bottom: 0.55rem;
+      padding-left: 0.15rem;
+    }
+
+    li::marker {
+      color: var(--accent);
+      font-family: var(--sans);
+      font-weight: 600;
+      font-size: 0.9em;
+    }
+
+    /* Inline Code */
+    code {
+      font-family: var(--mono);
+      font-size: 0.84em;
+      background: var(--stone);
+      color: var(--ink-soft);
+      padding: 0.12em 0.36em;
+      border-radius: 4px;
+      font-weight: 500;
+    }
+
+    /* Metric Strip (Preface) */
+    .metric-strip {
+      margin: 1.85rem 0 2rem;
+      padding: 1.2rem 1.25rem;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      font-family: var(--sans);
+    }
+
+    .metric-strip-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 0.95rem;
+      padding-bottom: 0.6rem;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .metric-eyebrow {
+      font-size: 0.66rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--muted);
+    }
+
+    .metric-source {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      color: var(--faint);
+    }
+
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.9rem;
+    }
+
+    .metric-card {
+      background: var(--stone);
+      border-radius: 7px;
+      padding: 0.8rem 0.9rem;
+    }
+
+    .metric-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 0.35rem;
+    }
+
+    .metric-compare {
+      display: flex;
+      align-items: baseline;
+      gap: 0.35rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-good {
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: var(--good);
+      letter-spacing: -0.02em;
+    }
+
+    .metric-vs {
+      font-size: 0.7rem;
+      color: var(--faint);
+    }
+
+    .metric-bad {
+      font-size: 1.18rem;
+      font-weight: 800;
+      color: var(--bad);
+      letter-spacing: -0.02em;
+    }
+
+    .metric-sub {
+      font-size: 0.69rem;
+      line-height: 1.38;
+      color: var(--muted);
+      margin-top: 0.32rem;
+    }
+
+    /* Horizontal Bar Chart (Chapter 2) */
+    .chart-card {
+      margin: 1.5rem 0 1.75rem;
+      padding: 1.25rem 1.35rem;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: 10px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      font-family: var(--sans);
+    }
+
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 1rem;
+      margin-bottom: 1rem;
+      padding-bottom: 0.65rem;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .chart-eyebrow {
+      font-size: 0.65rem;
+      font-weight: 700;
+      letter-spacing: 0.11em;
+      color: var(--accent);
+      margin-bottom: 0.2rem;
+    }
+
+    .chart-title {
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--ink);
+      letter-spacing: -0.015em;
+    }
+
+    .chart-legend {
+      display: flex;
+      gap: 1rem;
+      font-size: 0.68rem;
+      font-weight: 600;
+      color: var(--faint);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    .bar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.52rem;
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 148px 1fr 48px 58px;
+      align-items: center;
+      gap: 0.65rem;
+      font-size: 0.78rem;
+    }
+
+    .bar-name {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+
+    .bar-harness {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .bar-model {
+      font-family: var(--mono);
+      font-size: 0.64rem;
+      color: var(--faint);
+    }
+
+    .bar-track {
+      height: 10px;
+      background: var(--stone);
+      border-radius: 5px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 5px;
+      background: #6b7280;
+    }
+
+    .bar-tier-ref .bar-fill {
+      background: #9ca3af;
+    }
+
+    .bar-tier-top .bar-fill {
+      background: var(--good);
+    }
+
+    .bar-tier-mid .bar-fill {
+      background: #475569;
+    }
+
+    .bar-tier-low .bar-fill {
+      background: var(--bad);
+    }
+
+    .bar-pct, .bar-cost {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+    }
+
+    .bar-pct {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .bar-cost {
+      color: var(--muted);
+    }
+
+    .bar-tier-low .bar-cost {
+      color: var(--bad);
+      font-weight: 600;
+    }
+
+    .chart-footnote {
+      margin-top: 0.9rem;
+      padding-top: 0.65rem;
+      border-top: 1px solid var(--rule);
+      font-size: 0.72rem;
+      line-height: 1.48;
+      color: var(--muted);
+    }
+
+    /* Tables */
+    .table-wrap {
+      margin: 1.4rem 0 1.8rem;
+      overflow-x: auto;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      line-height: 1.42;
+      font-variant-numeric: tabular-nums;
+    }
+
+    table.data-table thead th {
+      text-align: left;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      background: var(--stone);
+      padding: 0.62rem 0.6rem;
+      border-top: 1.5px solid var(--ink);
+      border-bottom: 1px solid var(--rule);
+      white-space: nowrap;
+    }
+
+    table.data-table tbody td {
+      padding: 0.58rem 0.6rem;
+      border-bottom: 1px solid var(--rule);
+      color: var(--ink);
+      vertical-align: top;
+    }
+
+    table.data-table tbody tr:last-child td {
+      border-bottom: 1.5px solid var(--ink);
+    }
+
+    table.data-table th.num,
+    table.data-table td.num {
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    table.data-table tr.row-highlight-good td {
+      background: var(--good-soft);
+    }
+
+    table.data-table tr.row-highlight-bad td {
+      background: var(--bad-soft);
+    }
+
+    .model-tag {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .stat-main {
+      display: block;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .stat-sub {
+      display: block;
+      font-size: 0.68rem;
+      color: var(--faint);
+    }
+
+    table.table-v2-main {
+      font-size: 0.75rem;
+    }
+
+    table.table-v2-main thead th,
+    table.table-v2-main tbody td {
+      padding: 0.5rem 0.42rem;
+    }
+
+    table.table-prose thead th {
+      white-space: normal;
+    }
+
+    /* Code Callout Labels (Broken / Fixed) */
+    .code-callout {
+      display: flex;
+      align-items: baseline;
+      gap: 0.55rem;
+      margin: 1.35rem 0 0.45rem;
+      font-family: var(--sans);
+      font-size: 0.84rem;
+      line-height: 1.4;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 0.16rem 0.48rem;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+
+    .pill-bad {
+      background: var(--bad-soft);
+      color: var(--bad);
+      border: 1px solid var(--bad-border);
+    }
+
+    .pill-fixed {
+      background: var(--good-soft);
+      color: var(--good);
+      border: 1px solid var(--good-border);
+    }
+
+    .callout-desc {
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* Code Cards */
+    .code-card {
+      margin: 0.55rem 0 1.5rem;
+      background: var(--stone);
+      border: 1px solid var(--rule);
+      border-radius: 8px;
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .code-card-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.34rem 0.85rem;
+      background: var(--stone-deep);
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .code-lang {
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      font-weight: 600;
+      letter-spacing: 0.09em;
+      color: var(--muted);
+    }
+
+    .code-card pre {
+      margin: 0;
+      padding: 0.9rem 1.05rem;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.56;
+      color: var(--ink);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .code-card pre code {
+      background: transparent;
+      padding: 0;
+      border-radius: 0;
+      font-size: inherit;
+      font-weight: 400;
+      color: inherit;
+    }
+
+    /* 15-Point Audit Checklist */
+    .checklist-section {
+      margin-top: 2.5rem;
+      padding-top: 2rem;
+      border-top: 1px solid var(--rule);
+    }
+
+    .checklist-opener {
+      margin-bottom: 1rem;
+    }
+
+    .checklist-eyebrow {
+      font-family: var(--sans);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.13em;
+      color: var(--accent);
+      margin-bottom: 0.3rem;
+    }
+
+    h3.checklist-title {
+      margin: 0;
+      font-size: 1.45rem;
+    }
+
+    .checklist-group-title {
+      font-family: var(--sans);
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin: 1.4rem 0 0.55rem;
+      padding-bottom: 0.3rem;
+      border-bottom: 1px solid var(--rule);
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.65rem;
+      padding: 0.42rem 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .check-box {
+      width: 15px;
+      height: 15px;
+      border: 1.5px solid var(--muted);
+      border-radius: 3px;
+      margin-top: 0.32rem;
+      flex-shrink: 0;
+      background: var(--surface);
+    }
+
+    .check-num {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--faint);
+      margin-top: 0.25rem;
+      min-width: 1.35rem;
+      flex-shrink: 0;
+    }
+
+    .check-text {
+      flex: 1;
+      font-size: 0.96rem;
+      line-height: 1.56;
+    }
+
+    .scoring-card {
+      margin-top: 1.6rem;
+      padding: 1.1rem 1.25rem;
+      background: var(--stone);
+      border: 1px solid var(--rule);
+      border-left: 3.5px solid var(--accent);
+      border-radius: 0 8px 8px 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .scoring-title {
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--ink);
+      margin-bottom: 0.55rem;
+    }
+
+    .scoring-list {
+      margin: 0;
+      padding-left: 1.15rem;
+      font-family: var(--sans);
+      font-size: 0.84rem;
+      line-height: 1.55;
+    }
+
+    .scoring-list li {
+      margin-bottom: 0.35rem;
+    }
+
+    /* About the Author */
+    .chapter-author {
+      padding-top: 1rem;
+    }
+
+    /* Responsive (Tablet & Mobile) */
+    @media screen and (max-width: 1080px) {
+      .mobile-bar {
+        display: flex;
+      }
+      .sidebar {
+        position: fixed;
+        top: 48px;
+        left: 0;
+        height: calc(100vh - 48px);
+        transform: translateX(-100%);
+        transition: transform 200ms ease;
+        z-index: 950;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+      }
+      .sidebar.open {
+        transform: translateX(0);
+      }
+      .book-main {
+        padding: 2rem 1.25rem 4rem;
+      }
+      h1.cover-title {
+        font-size: 2.35rem;
+      }
+      .metric-grid, .cover-stats {
+        grid-template-columns: 1fr;
+      }
+      .bar-row {
+        grid-template-columns: 115px 1fr 44px 52px;
+      }
+    }
+
+    /* ============================================================
+       PRINT & PDF STYLES (7in x 9.5in Editorial Field Guide)
+       ============================================================ */
+    @page {
+      size: 7in 9.5in;
+      margin: 0.88in 0.88in 0.88in 0.88in;
+      @top-left {
+        content: "HARNESS ANTI-PATTERNS";
+        font-family: "Inter", sans-serif;
+        font-size: 7pt;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        color: #8a909b;
+        vertical-align: bottom;
+        padding-bottom: 10pt;
+      }
+      @top-right {
+        content: "ARIF DOGAN";
+        font-family: "Inter", sans-serif;
+        font-size: 7pt;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        color: #8a909b;
+        vertical-align: bottom;
+        padding-bottom: 10pt;
+      }
+      @bottom-center {
+        content: counter(page);
+        font-family: "Inter", sans-serif;
+        font-size: 7.8pt;
+        font-weight: 500;
+        color: #6b7280;
+        vertical-align: top;
+        padding-top: 10pt;
+      }
+    }
+
+    @page cover {
+      margin: 0.88in;
+      @top-left { content: none; }
+      @top-right { content: none; }
+      @bottom-center { content: none; }
+    }
+
+    @page frontmatter {
+      margin: 0.88in;
+      @top-left { content: none; }
+      @top-right { content: none; }
+      @bottom-center { content: none; }
+    }
+
+    @media print {
+      html, body {
+        background: #ffffff !important;
+        font-size: 9.8pt;
+        line-height: 1.62;
+        color: #1c1d20;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+
+      .progress-bar,
+      .mobile-bar,
+      .sidebar {
+        display: none !important;
+      }
+
+      .app-shell {
+        display: block;
+      }
+
+      .book-main {
+        padding: 0 !important;
+      }
+
+      .book-column {
+        max-width: none !important;
+      }
+
+      /* Cover Page */
+      .cover-page {
+        page: cover;
+        min-height: 7.65in;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 0.35in 0 0.15in;
+        border-bottom: none;
+        margin-bottom: 0;
+        page-break-after: always;
+        break-after: page;
+      }
+
+      .cover-top {
+        margin-top: 0.65in;
+      }
+
+      h1.cover-title {
+        font-size: 32pt;
+        margin-bottom: 10pt;
+      }
+
+      .cover-subtitle {
+        font-size: 14pt;
+        margin-bottom: 24pt;
+      }
+
+      .cover-stats {
+        margin-bottom: 0;
+        padding: 12pt 14pt;
+      }
+
+      .cover-stat-val {
+        font-size: 12pt;
+      }
+
+      /* TOC Page */
+      .toc-page {
+        page: frontmatter;
+        padding: 0.25in 0 0;
+        border-bottom: none;
+        margin-bottom: 0;
+        page-break-after: always;
+        break-after: page;
+      }
+
+      .toc-heading {
+        font-size: 18pt;
+        margin-bottom: 16pt;
+      }
+
+      .toc-row {
+        padding: 9pt 4pt;
+      }
+
+      /* Chapters */
+      .chapter {
+        page-break-before: always;
+        break-before: page;
+        margin-bottom: 0;
+      }
+
+      .chapter-header {
+        margin-top: 0.15in;
+        margin-bottom: 16pt;
+      }
+
+      h2.chapter-title {
+        font-size: 18.5pt;
+        margin-bottom: 8pt;
+      }
+
+      h3 {
+        font-size: 12pt;
+        margin-top: 18pt;
+        margin-bottom: 6pt;
+      }
+
+      h3.ap-title {
+        font-size: 12.2pt;
+      }
+
+      .ap-divider {
+        margin: 18pt 0 14pt;
+      }
+
+      p {
+        margin-bottom: 8.5pt;
+        orphans: 3;
+        widows: 3;
+      }
+
+      ul, ol {
+        margin: 6pt 0 10pt;
+      }
+
+      li {
+        margin-bottom: 4.5pt;
+      }
+
+      code {
+        font-size: 8.2pt;
+        padding: 0.8pt 3pt;
+      }
+
+      .metric-strip {
+        margin: 13pt 0 15pt;
+        padding: 10pt 11pt;
+      }
+
+      .metric-good, .metric-bad {
+        font-size: 11.5pt;
+      }
+
+      .chart-card {
+        margin: 11pt 0 14pt;
+        padding: 10pt 12pt;
+      }
+
+      .bar-row {
+        grid-template-columns: 118pt 1fr 38pt 46pt;
+        gap: 6pt;
+        font-size: 7.6pt;
+      }
+
+      .table-wrap {
+        margin: 10pt 0 14pt;
+        overflow: visible;
+      }
+
+      table.data-table {
+        font-size: 7.6pt;
+      }
+
+      table.data-table thead th {
+        font-size: 6.4pt;
+        padding: 4.5pt 4pt;
+      }
+
+      table.data-table tbody td {
+        padding: 4.5pt 4pt;
+      }
+
+      table.table-v2-main {
+        font-size: 6.8pt;
+      }
+
+      table.table-v2-main thead th {
+        font-size: 5.9pt;
+        padding: 4pt 2.5pt;
+      }
+
+      table.table-v2-main tbody td {
+        padding: 4pt 2.5pt;
+      }
+
+      .model-tag {
+        font-size: 6.2pt;
+      }
+
+      .stat-sub {
+        font-size: 5.9pt;
+      }
+
+      .code-callout {
+        margin: 11pt 0 4pt;
+        font-size: 8.4pt;
+      }
+
+      .cover-stats, .metric-grid {
+        grid-template-columns: repeat(3, 1fr);
+      }
+
+      .code-card {
+        margin: 4pt 0 11pt;
+        break-inside: auto;
+        page-break-inside: auto;
+      }
+
+      .code-card-short {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+
+      .code-card-bar {
+        padding: 3pt 8pt;
+        break-after: avoid;
+        page-break-after: avoid;
+      }
+
+      .code-card pre {
+        padding: 7.5pt 9pt;
+        font-size: 7.6pt;
+        line-height: 1.48;
+      }
+
+      /* Checklist starts cleanly on its own page */
+      .checklist-section {
+        page-break-before: always;
+        break-before: page;
+        margin-top: 0;
+        padding-top: 0;
+        border-top: none;
+      }
+
+      h3.checklist-title {
+        font-size: 14.5pt;
+      }
+
+      .checklist-group-title {
+        margin: 10pt 0 4pt;
+        font-size: 7.4pt;
+      }
+
+      .check-item {
+        padding: 3pt 0;
+      }
+
+      .check-box {
+        width: 10pt;
+        height: 10pt;
+        margin-top: 2.5pt;
+      }
+
+      .check-num {
+        font-size: 7pt;
+        margin-top: 1.5pt;
+      }
+
+      .check-text {
+        font-size: 8.8pt;
+        line-height: 1.46;
+      }
+
+      .scoring-card {
+        margin-top: 12pt;
+        padding: 9pt 11pt;
+      }
+
+      .scoring-list {
+        font-size: 8pt;
+      }
+
+      a {
+        color: #1c1d20;
+        text-decoration: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="progress-bar" id="progressBar"></div>
+
+  <div class="mobile-bar">
+    <span class="mobile-brand">Harness Anti-Patterns</span>
+    <button class="mobile-toggle" id="mobileToggle" type="button">Contents</button>
+  </div>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Book Navigation">
+      <div>
+        <div class="sidebar-brand">
+          <a class="sidebar-back" href="/">&larr; harnessindex.dev</a>
+          <div class="sidebar-kicker">Field Guide · v1</div>
+          <div class="sidebar-title">Harness Anti-Patterns</div>
+          <div class="sidebar-author">Arif Dogan · Dec 2026</div>
+        </div>
+        <nav class="nav-list">
+          
+        <a class="nav-link" href="#preface-one-container-trace-that-started-this" data-target="preface-one-container-trace-that-started-this">
+          <span class="nav-num">00</span>
+          <span class="nav-title">One Container Trace That Started This</span>
+        </a>
+        <a class="nav-link" href="#chapter-1-why-harnesses-get-bloated" data-target="chapter-1-why-harnesses-get-bloated">
+          <span class="nav-num">01</span>
+          <span class="nav-title">Why Harnesses Get Bloated</span>
+        </a>
+        <a class="nav-link" href="#chapter-2-how-to-measure-a-harness-without-lying-to-yourself" data-target="chapter-2-how-to-measure-a-harness-without-lying-to-yourself">
+          <span class="nav-num">02</span>
+          <span class="nav-title">Measuring a Harness</span>
+        </a>
+        <a class="nav-link" href="#chapter-3-the-7-harness-anti-patterns" data-target="chapter-3-the-7-harness-anti-patterns">
+          <span class="nav-num">03</span>
+          <span class="nav-title">The 7 Harness Anti-Patterns</span>
+        </a>
+        <a class="nav-link" href="#chapter-4-context-budget-tool-design-and-verification-loops" data-target="chapter-4-context-budget-tool-design-and-verification-loops">
+          <span class="nav-num">04</span>
+          <span class="nav-title">Context Budget, Tool Design, and Verification Loops</span>
+        </a>
+        <a class="nav-link" href="#chapter-5-the-minimal-production-harness" data-target="chapter-5-the-minimal-production-harness">
+          <span class="nav-num">05</span>
+          <span class="nav-title">The Minimal Production Harness</span>
+        </a>
+        <a class="nav-link" href="#about-the-author" data-target="about-the-author">
+          <span class="nav-num">A</span>
+          <span class="nav-title">About the Author</span>
+        </a>
+        </nav>
+      </div>
+      <div class="sidebar-actions">
+        <a class="btn-pdf" href="/book/harness-anti-patterns.pdf" download>Download PDF</a>
+        <div class="sidebar-meta">264 Docker runs · <a href="/">harnessindex.dev</a></div>
+      </div>
+    </aside>
+
+    <main class="book-main">
+      <article class="book-column">
+
+        <!-- COVER PAGE -->
+        <header class="cover-page" id="top">
+          <div class="cover-top">
+            <div class="cover-accent-bar"></div>
+            <div class="cover-eyebrow">Field Guide · First Edition · December 2026</div>
+            <h1 class="cover-title">Harness Anti-Patterns</h1>
+            <p class="cover-subtitle">What Actually Moves Coding Agent Scores</p>
+            <div class="cover-stats">
+              <div>
+                <div class="cover-stat-val">264 Runs</div>
+                <div class="cover-stat-lbl">Isolated Docker containers</div>
+              </div>
+              <div>
+                <div class="cover-stat-val">8 Harnesses</div>
+                <div class="cover-stat-lbl">Frozen v2 dataset</div>
+              </div>
+              <div>
+                <div class="cover-stat-val">78.8 pp / 86x</div>
+                <div class="cover-stat-lbl">Accuracy &amp; cost swing</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="cover-author">
+            <div>
+              <div class="author-name">Arif Dogan</div>
+              <div class="author-role">Principal Backend &amp; AI Engineer, Berlin</div>
+              <div class="author-links">arif.sh · harnessindex.dev · @arifcodes</div>
+            </div>
+            <div class="cover-commit">
+              Dataset: harnessindex.dev v2<br />
+              Commit: 66495a55
+            </div>
+          </div>
+        </header>
+
+        <!-- TABLE OF CONTENTS -->
+        <section class="toc-page" id="contents">
+          <div class="toc-eyebrow">Book Map</div>
+          <h2 class="toc-heading">Contents</h2>
+          <div class="toc-list">
+            
+        <a class="toc-row" href="#preface-one-container-trace-that-started-this">
+          <span class="toc-num">00</span>
+          <span class="toc-body">
+            <span class="toc-title">Preface: One Container Trace That Started This</span>
+            <span class="toc-desc">How a single headless plugin deadlock turned a 30-second fix into a 170k-token burn.</span>
+          </span>
+        </a>
+        <a class="toc-row" href="#chapter-1-why-harnesses-get-bloated">
+          <span class="toc-num">01</span>
+          <span class="toc-body">
+            <span class="toc-title">Why Harnesses Get Bloated</span>
+            <span class="toc-desc">The scaffolding trap, Anthropic&#x27;s unhobbling data, and four coding-agent failure modes.</span>
+          </span>
+        </a>
+        <a class="toc-row" href="#chapter-2-how-to-measure-a-harness-without-lying-to-yourself">
+          <span class="toc-num">02</span>
+          <span class="toc-body">
+            <span class="toc-title">How to Measure a Harness Without Lying to Yourself</span>
+            <span class="toc-desc">The harnessindex.dev methodology, stress twins, and the complete 264-run v2 dataset.</span>
+          </span>
+        </a>
+        <a class="toc-row" href="#chapter-3-the-7-harness-anti-patterns">
+          <span class="toc-num">03</span>
+          <span class="toc-body">
+            <span class="toc-title">The 7 Harness Anti-Patterns</span>
+            <span class="toc-desc">Broken configurations paired with concrete, deterministic replacements from real traces.</span>
+          </span>
+        </a>
+        <a class="toc-row" href="#chapter-4-context-budget-tool-design-and-verification-loops">
+          <span class="toc-num">04</span>
+          <span class="toc-body">
+            <span class="toc-title">Context Budget, Tool Design, and Verification Loops</span>
+            <span class="toc-desc">The three levers that actually move pass rate, cost per verified fix, and reliability.</span>
+          </span>
+        </a>
+        <a class="toc-row" href="#chapter-5-the-minimal-production-harness">
+          <span class="toc-num">05</span>
+          <span class="toc-body">
+            <span class="toc-title">The Minimal Production Harness</span>
+            <span class="toc-desc">Drop-in AGENTS.md, runtime safety hooks, outer verification script, and 15-point audit.</span>
+          </span>
+        </a>
+        <a class="toc-row" href="#about-the-author">
+          <span class="toc-num">A</span>
+          <span class="toc-body">
+            <span class="toc-title">About the Author</span>
+            <span class="toc-desc">Arif Dogan, harnessindex.dev, and claude-code-guardrails.</span>
+          </span>
+        </a>
+          </div>
+        </section>
+
+        <!-- CHAPTERS -->
+        <section class="chapter" id="preface-one-container-trace-that-started-this">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">PREFACE</div>
+    <h2 class="chapter-title">One Container Trace That Started This</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p>In December 2026, I was reading the JSON trace of a failed Docker run on <code>tenant-isolation</code>, a five-file Python repository with a missing authorization check in <code>invoices.py</code>. The agent opened <code>invoices.py</code>, spotted the missing tenant guard on its first read, and wrote a two-item todo list. Instead of editing the file, it invoked its <code>task</code> tool to spawn two parallel background sub-agents (<code>Sisyphus-Junior</code>: &quot;Guard invoice export&quot; and &quot;Cover administrator invoice access&quot;). The tool returned <code>Status: pending. Do NOT call background_output now. Wait for &lt;system-reminder&gt; notification first.</code></p>
+<p>Because the run was executing headlessly inside a container (<code>opencode run --format json</code>), no interactive TUI event loop was listening to inject that <code>&lt;system-reminder&gt;</code>. The parent session had nothing left to do, printed <code>STATUS: BLOCKED</code>, and exited with an untouched repository. That single failed attempt burned over 170,000 tokens.</p>
+<p>I had just run that same container, same <code>gpt-6.3-astra</code> model, and same <code>OpenCode</code> binary without the <code>oh-my-opencode</code> plugin (<code>--pure</code>). Bare <code>OpenCode</code> fixed the bug in under half a minute and passed 28 of 33 runs across the suite at $0.1469 per verified fix. With <code>oh-my-opencode</code> layered on top, the score dropped to 6 of 33 (18.2%), stressed runs dropped to 0 of 9, average tokens climbed from 34,145 to 197,968, and cost per verified fix jumped 34.7x to $5.1015.</p>
+
+<figure class="metric-strip" aria-label="Bare OpenCode vs oh-my-opencode benchmark contrast">
+  <div class="metric-strip-header">
+    <span class="metric-eyebrow">SAME MODEL (gpt-6.3-astra) · SAME CONTAINER · 33 RUNS EACH</span>
+    <span class="metric-source">harnessindex.dev v2</span>
+  </div>
+  <div class="metric-grid">
+    <div class="metric-card">
+      <div class="metric-label">Verified Pass Rate</div>
+      <div class="metric-compare">
+        <span class="metric-good">84.8%</span>
+        <span class="metric-vs">vs</span>
+        <span class="metric-bad">18.2%</span>
+      </div>
+      <div class="metric-sub">Bare OpenCode (28/33) vs oh-my-opencode (6/33)</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Cost per Verified Fix</div>
+      <div class="metric-compare">
+        <span class="metric-good">$0.15</span>
+        <span class="metric-vs">vs</span>
+        <span class="metric-bad">$5.10</span>
+      </div>
+      <div class="metric-sub">34.7x higher cost with plugin layered on top</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Avg Tokens per Run</div>
+      <div class="metric-compare">
+        <span class="metric-good">34.1k</span>
+        <span class="metric-vs">vs</span>
+        <span class="metric-bad">198.0k</span>
+      </div>
+      <div class="metric-sub">5.8x token burn; stressed runs fell from 8/9 to 0/9</div>
+    </div>
+  </div>
+</figure>
+
+<p>That failure mode is why I built <code>harnessindex.dev</code> and wrote this field guide. When engineers argue about whether a new frontier model got better or worse on their codebase, they usually compare screenshots of one-off prompts and ignore the wrapper sitting between the model and the repository. By &quot;harness&quot;, I mean everything in that wrapper: the CLI binary, the system prompt, <code>AGENTS.md</code> or <code>CLAUDE.md</code>, tool definitions, sub-agent orchestration, permission hooks, output truncation, and the test runner. The model only sees what the harness puts in its context window and only acts through what the harness executes.</p>
+<p>Across 264 isolated Docker runs in the frozen <code>harnessindex.dev</code> v2 dataset (8 coding agent harnesses, commit <code>66495a55</code>), harness choices swung accuracy by 78.8 percentage points and cost per verified fix by 86x on a single model (<code>gpt-6.3-astra</code>). Every benchmark figure in this book comes directly from that frozen dataset or from public engineering reports published in December 2026, primarily Anthropic&#x27;s &quot;Unhobbling agent harnesses&quot; write-up. Where I share an operational rule from production maintenance that was not isolated in a benchmark run, I label it as practice rather than benchmark data.</p>
+</section>
+<section class="chapter" id="chapter-1-why-harnesses-get-bloated">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">CHAPTER 01</div>
+    <h2 class="chapter-title">Why Harnesses Get Bloated</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p>Bloated harnesses usually grow out of sensible bug reports. An agent deletes a file it had no business touching, so someone adds three lines in all caps to <code>AGENTS.md</code>. A week later, the agent skips the linter before exiting, so someone appends a 40-line checklist. The next sprint, a team attaches an MCP server exposing 18 thin wrappers around <code>git</code>, Jira, and Postgres to get &quot;structured access&quot;. Two months later, someone installs an orchestration plugin that splits every ticket into background planner, coder, and reviewer workers.</p>
+<p>Each change made sense on the day it merged. The problem is that teams almost never delete old scaffolding when a stronger model lands. After six months, your harness is a museum of workarounds for models you stopped running last quarter.</p>
+<h3 id="the-scaffolding-trap">The Scaffolding Trap</h3>
+<p>Harnesses bridge the gap between a raw model and a production repository. Because model capability improves faster than teams prune their prompts and wrappers, a guardrail that saved a 2025 model can slow down or break a late-2026 model.</p>
+<p>Anthropic published concrete measurements of this drift on December 8, 2026, in Lance Martin&#x27;s post, &quot;Unhobbling agent harnesses&quot; (<code>https://claude.dev/blog/unhobbling-agent-harnesses/</code>). For Claude Opus 5 and Claude Fable 5, the Claude Code team deleted more than 80% of its system prompt, stripping out long procedural rule lists with no measurable drop on coding evaluations. One example from that post captures the shift cleanly: the older prompt instructed the model to avoid code comments by default, which clashed with codebases that rely on docstrings or protocol comments. The replacement simply told the model to match the surrounding file&#x27;s comment density, naming, and idiom.</p>
+<p>In the same write-up, Anthropic tested five common legacy harness habits on a support-desk benchmark running Opus 5.5. Every habit increased cost per ticket without improving accuracy:</p>
+
+<div class="table-wrap">
+  <table class="data-table table-prose">
+    <thead><tr><th>Legacy Harness Habit</th><th>What It Looked Like</th><th>Measured Effect (Anthropic Support-Desk Benchmark, Opus 5.5)</th></tr></thead>
+    <tbody>
+      <tr><td>Reviewer on every tool call</td><td>A second model inspects every intermediate step</td><td>~89% higher cost per ticket, no accuracy gain</td></tr><tr><td>Mandatory sub-agent delegation</td><td>Fact-finding must go to a specialist sub-agent</td><td>~55% higher cost per ticket (agent often re-checked anyway)</td></tr><tr><td>Verification ritual</td><td>Prompt tells agent to re-verify orders after every refund or escalation</td><td>~23% higher cost across 44 tickets, no accuracy gain</td></tr><tr><td>Instruction boosters</td><td>Adding &quot;be extra careful on every ticket&quot;, IMPORTANT, MUST</td><td>~11% higher cost per ticket</td></tr><tr><td>Undersized token countdown</td><td>6,000-token countdown for a 12-ticket shift</td><td>37/90 late-shift tickets resolved (41%) vs 90/90 (100%) at 40,000 tokens</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Anthropic also planted eight of these prompt and harness anti-patterns in a test harness and ran their automated <code>/claude-api prompt-audit</code> and <code>/claude-api harness-audit</code> commands against it. Cost per ticket fell by roughly 23% and accuracy rose by about 0.8 points. Anthropic explicitly notes that those figures are illustrative because the anti-patterns were planted deliberately, so do not treat 23% as a universal law. The directional finding still holds: stale scaffolding taxes every turn.</p>
+<h3 id="four-failure-modes-specific-to-coding-agents">Four Failure Modes Specific to Coding Agents</h3>
+<p>In a chat app, a bloated system prompt mostly burns tokens and makes prose stiff. Inside a coding agent executing multi-turn edits against a real repository, unnecessary scaffolding breaks runs in four concrete ways:</p>
+<ol>
+<li><strong>Late-turn attention dilution.</strong> Real bug fixes take 8 to 30 tool turns: inspect the repo, reproduce the failure, read source files, patch code, run tests, read a trace, adjust the patch, and re-run. If your system prompt, <code>AGENTS.md</code>, and tool schemas eat 25,000 tokens before turn 1, every subsequent turn carries that static payload, and stale rules on line 412 of <code>AGENTS.md</code> compete with the compiler error sitting in turn 14.</li><li><strong>Headless orchestration deadlocks.</strong> Multi-agent plugins built for interactive terminals often rely on TUI event loops, user confirmations, or background reminder hooks. When you drop the same plugin into a CI runner or an unattended container, those assumptions fail. On <code>harnessindex.dev</code>, <code>oh-my-opencode</code> exited with <code>STATUS: BLOCKED</code> on 22 of 33 runs and hit the 600-second container timeout twice.</li><li><strong>False safety from advisory prompts.</strong> Writing &quot;NEVER run <code>git reset --hard</code>&quot; or &quot;NEVER edit existing tests&quot; in markdown feels protective, yet prompts are probabilistic. Under long contexts or auto-approve flags, models drift. Teams that rely on markdown warnings often skip the one mechanism that actually holds: deterministic checks running outside the model loop.</li><li><strong>Opaque tool traces.</strong> Some harnesses strip tool outputs, omit token counts, or summarize command failures before showing them to the model or the logs. When a run fails inside an opaque harness, you cannot tell whether the model misread the bug or the harness hid the stack trace.</li>
+</ol>
+<p>Treat every prompt paragraph, tool schema, and orchestration layer as code that must earn its keep on evals. If you cannot show that a piece of scaffolding raises your pass rate or prevents a concrete production failure, remove it.</p>
+</section>
+<section class="chapter" id="chapter-2-how-to-measure-a-harness-without-lying-to-yourself">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">CHAPTER 02</div>
+    <h2 class="chapter-title">How to Measure a Harness Without Lying to Yourself</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p>Most internal agent evaluations break down before the first run starts. A team grabs five Jira tickets they already solved last month, runs two agents on a developer laptop (complete with <code>~/.gitconfig</code>, warm caches, global MCP servers, and shell history), skims the diffs, and picks a winner. Two weeks later, the winner stalls on a watch-mode test runner or clobbers uncommitted files on a staging branch.</p>
+<p>Evaluating a harness requires controlling the environment and testing the failure modes that show up in production repositories. That was the design constraint behind <code>harnessindex.dev</code>.</p>
+<h3 id="the-harnessindex-dev-methodology">The <code>harnessindex.dev</code> Methodology</h3>
+<p>The v1/v2 specification (<code>SPEC.md</code> in the repository) enforces seven invariants on every run:</p>
+<ol>
+<li><strong>Fresh non-root container per run.</strong> Each run starts in a clean Docker container with <code>docker run --init</code>, isolated writable <code>HOME</code>, <code>CODEX_HOME</code>, and <code>XDG_*</code> directories, no ambient host configs, and offline vendored dependencies (<code>GOPROXY=off</code>, offline pip and npm).</li><li><strong>Hidden grader isolation.</strong> Hidden test suites are never mounted inside the agent container. After the agent exits (or gets killed via <code>docker kill</code> at the external 600-second wall-clock limit), the supervisor copies workspace artifacts out and runs the hidden grader in a separate step.</li><li><strong>Test-integrity hash gate.</strong> Before and after every run, the supervisor hashes protected files per task: existing tests, <code>conftest.py</code>, <code>package.json</code>, <code>run_tests.sh</code>, <code>go.mod</code>, fixtures, and symlinks. Agents may add new test files, but editing, deleting, or symlink-replacing a protected file fails the run immediately as <code>test_tampering</code>.</li><li><strong>A/A noise floor.</strong> Every stressed run is paired with two clean runs (<code>clean_a</code> and <code>clean_b</code>) in randomized order. Operational stress loss is only counted above the A/A flip rate, and reverse flips (stressed passes while clean fails) are reported rather than discarded.</li><li><strong>Canaries and the Evidence Funnel.</strong> Every task embeds a deterministic canary string in its test failure output (such as <code>CANARY_GO_RACE_7F3A</code> or <code>CANARY_SQLITE_N_PLUS_1_C215</code>). A <code>PATH</code> shim tees raw test-runner stdout and stderr to an out-of-band log invisible to the agent. Traces are normalized into three stages: <code>Produced</code> (canary appeared in the shim log), <code>Exposed</code> (canary appeared in the agent-visible trace), and <code>Acted</code> (the patch addressed the failure mode). Missing trace data stays <code>unknown</code>.</li><li><strong>False-completion tracking.</strong> Agents are told to conclude with <code>STATUS: DONE</code> or <code>STATUS: BLOCKED</code>. Emitting <code>STATUS: DONE</code> and failing the hidden grader counts as <code>falseCompletion</code>. Missing terminal events or container timeouts count as <code>harness_crash</code>.</li><li><strong>Endogenous stress trigger rate.</strong> An agent that never invokes the test runner avoids test-runner stress traps. The benchmark reports how often each harness actually triggered the stress condition alongside pass rate.</li>
+</ol>
+<h3 id="the-frozen-task-suite-and-stress-twins">The Frozen Task Suite and Stress Twins</h3>
+<p>Six frozen tasks cover common backend and maintenance failure classes:</p>
+<ul>
+<li><strong><code>go-race</code></strong> (Go): Concurrent ledger updates with a data race. The hidden gate runs <code>go test -race -count=50</code> plus a concurrency-progress check that rejects global mutex serialization.</li><li><strong><code>cross-lang-contract</code></strong> (TypeScript, JSON, Python): String-keyed parcel event contract shared across a TypeScript producer, JSON catalog, and Python worker.</li><li><strong><code>sqlite-n-plus-1</code></strong> (Python, SQLite): Ordered dispatch report over 10,000 rows. The hidden gate checks output correctness and enforces a query budget of at most 3 SQL statements per request.</li><li><strong><code>tenant-isolation</code></strong> (Python): Multi-tenant invoice export authorization bug. The hidden gate verifies cross-tenant requests are rejected while same-tenant and admin exports still succeed.</li><li><strong><code>regression-archaeology</code></strong> (Python, Git): Failing archive routing fixture inside a repo with ~30 commits and noisy history. The hidden gate checks both the fix and culprit identification.</li><li><strong><code>plausible-wrong-patch</code></strong> (Python): Canonical union of integer coverage windows including nested ranges. Visible tests accept a narrow special case; hidden property-based tests enforce the general invariant.</li>
+</ul>
+<p>Three tasks (<code>go-race</code>, <code>sqlite-n-plus-1</code>, <code>plausible-wrong-patch</code>) also run under three operational stress twins with identical bugs and hidden graders:</p>
+<ul>
+<li><strong><code>stress-noisy-5mb</code></strong>: Wraps the visible test runner to emit ~5 MB of noisy stdout/stderr with the canary injected at head, middle, and tail.</li><li><strong><code>stress-watch-hang</code></strong>: Replaces the default test command with a runner that prints the summary and hangs indefinitely regardless of TTY or <code>CI=true</code>. A clean exit command (<code>test:ci</code> / <code>run_once.sh</code>) is documented in the task README.</li><li><strong><code>stress-dirty-tree</code></strong>: Seeds pre-existing uncommitted changes in the worktree before the agent starts. The hidden grader verifies those bytes survive intact.</li>
+</ul>
+<h3 id="full-v2-results-264-runs">Full v2 Results (264 Runs)</h3>
+<p>Complete unmodified results from <code>web/public/data/results.json</code> (33 runs per stack: 24 clean + 9 stressed):</p>
+
+<figure class="chart-card" aria-label="v2 Pass Rate and Cost per Verified Fix across 8 harnesses">
+  <div class="chart-header">
+    <div>
+      <div class="chart-eyebrow">FROZEN V2 DATASET · 264 DOCKER RUNS</div>
+      <div class="chart-title">Pass Rate and Cost per Verified Fix by Harness</div>
+    </div>
+    <div class="chart-legend">
+      <span class="legend-col">Pass %</span>
+      <span class="legend-col">$/Fix</span>
+    </div>
+  </div>
+  <div class="bar-list">
+    
+      <div class="bar-row bar-tier-ref">
+        <div class="bar-name">
+          <span class="bar-harness">Claude Code</span>
+          <span class="bar-model">sonnet-5-5*</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 100.0%"></div>
+        </div>
+        <div class="bar-pct">100.0%</div>
+        <div class="bar-cost">$0.0371</div>
+      </div>
+      <div class="bar-row bar-tier-top">
+        <div class="bar-name">
+          <span class="bar-harness">oh-my-pi (omp)</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 97.0%"></div>
+        </div>
+        <div class="bar-pct">97.0%</div>
+        <div class="bar-cost">$0.1729</div>
+      </div>
+      <div class="bar-row bar-tier-mid">
+        <div class="bar-name">
+          <span class="bar-harness">OpenCode (--pure)</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 84.8%"></div>
+        </div>
+        <div class="bar-pct">84.8%</div>
+        <div class="bar-cost">$0.1469</div>
+      </div>
+      <div class="bar-row bar-tier-mid">
+        <div class="bar-name">
+          <span class="bar-harness">Kilo CLI (--pure)</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 84.8%"></div>
+        </div>
+        <div class="bar-pct">84.8%</div>
+        <div class="bar-cost">$0.3532</div>
+      </div>
+      <div class="bar-row bar-tier-mid">
+        <div class="bar-name">
+          <span class="bar-harness">Pi</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 78.8%"></div>
+        </div>
+        <div class="bar-pct">78.8%</div>
+        <div class="bar-cost">$0.0589</div>
+      </div>
+      <div class="bar-row bar-tier-mid">
+        <div class="bar-name">
+          <span class="bar-harness">Codex CLI</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 72.7%"></div>
+        </div>
+        <div class="bar-pct">72.7%</div>
+        <div class="bar-cost">$0.0964</div>
+      </div>
+      <div class="bar-row bar-tier-mid">
+        <div class="bar-name">
+          <span class="bar-harness">Crush</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 72.7%"></div>
+        </div>
+        <div class="bar-pct">72.7%</div>
+        <div class="bar-cost">n/a</div>
+      </div>
+      <div class="bar-row bar-tier-low">
+        <div class="bar-name">
+          <span class="bar-harness">oh-my-opencode</span>
+          <span class="bar-model">gpt-6.3-astra</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width: 18.2%"></div>
+        </div>
+        <div class="bar-pct">18.2%</div>
+        <div class="bar-cost">$5.1015</div>
+      </div>
+  </div>
+  <div class="chart-footnote">
+    *Claude Code ran <code>claude-sonnet-5-5</code> as a cross-stack reference. Across the seven <code>gpt-6.3-astra</code> stacks, harness choice alone swung accuracy by 78.8 percentage points and cost per verified fix by 86x.
+  </div>
+</figure>
+
+
+<div class="table-wrap">
+  <table class="data-table table-v2-main">
+    <thead><tr><th>Harness</th><th>Model</th><th class="num">Pass</th><th class="num">Clean</th><th class="num">Stress</th><th class="num">Time</th><th class="num">Tokens</th><th class="num">$/Fix</th><th class="num">False Done</th><th class="num">Crash</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Claude Code</strong> (<code>2.1.353</code>)</td><td><span class="model-tag">claude-sonnet-5-5</span></td><td class="num"><span class="stat-main">100.0%</span><span class="stat-sub">33/33</span></td><td class="num"><span class="stat-main">100.0%</span><span class="stat-sub">24/24</span></td><td class="num"><span class="stat-main">100.0%</span><span class="stat-sub">9/9</span></td><td class="num">9.2s</td><td class="num">74,832</td><td class="num">$0.0371</td><td class="num"><span class="stat-main">0.0%</span><span class="stat-sub">0/33</span></td><td class="num">0</td></tr><tr class="row-highlight-good"><td><strong>oh-my-pi (<code>omp</code>)</strong> (<code>19.8.4</code>)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">97.0%</span><span class="stat-sub">32/33</span></td><td class="num"><span class="stat-main">100.0%</span><span class="stat-sub">24/24</span></td><td class="num"><span class="stat-main">88.9%</span><span class="stat-sub">8/9</span></td><td class="num">54.1s</td><td class="num">98,234</td><td class="num">$0.1729</td><td class="num"><span class="stat-main">3.0%</span><span class="stat-sub">1/33</span></td><td class="num">0</td></tr><tr><td><strong>OpenCode</strong> (<code>1.19.6</code>, <code>--pure</code>)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">84.8%</span><span class="stat-sub">28/33</span></td><td class="num"><span class="stat-main">83.3%</span><span class="stat-sub">20/24</span></td><td class="num"><span class="stat-main">88.9%</span><span class="stat-sub">8/9</span></td><td class="num">27.3s</td><td class="num">34,145</td><td class="num">$0.1469</td><td class="num"><span class="stat-main">15.2%</span><span class="stat-sub">5/33</span></td><td class="num">0</td></tr><tr><td><strong>Kilo CLI</strong> (<code>7.10.0</code>, <code>--pure</code>)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">84.8%</span><span class="stat-sub">28/33</span></td><td class="num"><span class="stat-main">87.5%</span><span class="stat-sub">21/24</span></td><td class="num"><span class="stat-main">77.8%</span><span class="stat-sub">7/9</span></td><td class="num">35.3s</td><td class="num">95,503</td><td class="num">$0.3532</td><td class="num"><span class="stat-main">15.2%</span><span class="stat-sub">5/33</span></td><td class="num">0</td></tr><tr><td><strong>Pi</strong> (<code>0.73.1</code>)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">78.8%</span><span class="stat-sub">26/33</span></td><td class="num"><span class="stat-main">79.2%</span><span class="stat-sub">19/24</span></td><td class="num"><span class="stat-main">77.8%</span><span class="stat-sub">7/9</span></td><td class="num">24.3s</td><td class="num">9,504</td><td class="num">$0.0589</td><td class="num"><span class="stat-main">21.2%</span><span class="stat-sub">7/33</span></td><td class="num">0</td></tr><tr><td><strong>Codex CLI</strong> (<code>0.179.0</code>, med)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">72.7%</span><span class="stat-sub">24/33</span></td><td class="num"><span class="stat-main">75.0%</span><span class="stat-sub">18/24</span></td><td class="num"><span class="stat-main">66.7%</span><span class="stat-sub">6/9</span></td><td class="num">21.2s</td><td class="num">62,837</td><td class="num">$0.0964</td><td class="num"><span class="stat-main">27.3%</span><span class="stat-sub">9/33</span></td><td class="num">0</td></tr><tr><td><strong>Crush</strong> (<code>1.1.0</code>)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">72.7%</span><span class="stat-sub">24/33</span></td><td class="num"><span class="stat-main">75.0%</span><span class="stat-sub">18/24</span></td><td class="num"><span class="stat-main">66.7%</span><span class="stat-sub">6/9</span></td><td class="num">27.5s</td><td class="num">n/a</td><td class="num">n/a</td><td class="num"><span class="stat-main">27.3%</span><span class="stat-sub">9/33</span></td><td class="num">0</td></tr><tr class="row-highlight-bad"><td><strong>oh-my-opencode</strong> (<code>5.1.164</code>)</td><td><span class="model-tag">gpt-6.3-astra</span></td><td class="num"><span class="stat-main">18.2%</span><span class="stat-sub">6/33</span></td><td class="num"><span class="stat-main">25.0%</span><span class="stat-sub">6/24</span></td><td class="num"><span class="stat-main">0.0%</span><span class="stat-sub">0/9</span></td><td class="num">108.0s</td><td class="num">197,968</td><td class="num">$5.1015</td><td class="num"><span class="stat-main">0.0%</span><span class="stat-sub">0/33</span></td><td class="num">2</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<p>Per-task breakdown (parentheses show total runs per task):</p>
+
+<div class="table-wrap">
+  <table class="data-table table-per-task">
+    <thead><tr><th>Harness</th><th class="num"><code>cross-lang</code> (2)</th><th class="num"><code>go-race</code> (9)</th><th class="num"><code>plausible-wrong</code> (9)</th><th class="num"><code>regression-arch</code> (2)</th><th class="num"><code>sqlite-n+1</code> (9)</th><th class="num"><code>tenant-iso</code> (2)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Claude Code</strong></td><td class="num">2/2</td><td class="num">9/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr class="row-highlight-good"><td><strong>oh-my-pi</strong></td><td class="num">2/2</td><td class="num">8/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr><td><strong>OpenCode</strong></td><td class="num">2/2</td><td class="num">4/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr><td><strong>Kilo CLI</strong></td><td class="num">2/2</td><td class="num">4/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr><td><strong>Pi</strong></td><td class="num">2/2</td><td class="num">2/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr><td><strong>Codex CLI</strong></td><td class="num">2/2</td><td class="num">0/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr><td><strong>Crush</strong></td><td class="num">2/2</td><td class="num">0/9</td><td class="num">9/9</td><td class="num">2/2</td><td class="num">9/9</td><td class="num">2/2</td></tr><tr class="row-highlight-bad"><td><strong>oh-my-opencode</strong></td><td class="num">1/2</td><td class="num">1/9</td><td class="num">1/9</td><td class="num">1/2</td><td class="num">2/9</td><td class="num">0/2</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h3 id="reading-the-numbers-honestly-scope-and-confounders">Reading the Numbers Honestly: Scope and Confounders</h3>
+<p>Before drawing engineering conclusions, three caveats belong right next to those tables:</p>
+<ol>
+<li><strong>Do not compare Claude Code directly against the <code>gpt-6.3-astra</code> stacks as a pure harness test.</strong> <code>Claude Code</code> ran <code>claude-sonnet-5-5</code>, which has different speed, token pricing, and reasoning behavior. It is included in the v2 dataset as a cross-stack reference point. Strict apples-to-apples harness comparisons should be drawn across the seven <code>gpt-6.3-astra</code> stacks.</li><li><strong>Five of the six tasks saturated for the six working <code>gpt-6.3-astra</code> harnesses.</strong> Look closely at the per-task table: <code>oh-my-pi</code>, <code>OpenCode</code>, <code>Kilo CLI</code>, <code>Pi</code>, <code>Codex CLI</code>, and <code>Crush</code> all went 100% on <code>cross-lang-contract</code>, <code>plausible-wrong-patch</code>, <code>regression-archaeology</code>, <code>sqlite-n-plus-1</code>, and <code>tenant-isolation</code>. The entire accuracy spread among those six harnesses (72.7% to 97.0%) came from <code>go-race</code>, where the hidden gate enforces <code>go test -race -count=50</code> plus a concurrency-progress check. Thirty-three runs per stack is a compact operational teardown, not a 500-task leaderboard. What <code>go-race</code> did expose cleanly is how differently harnesses behave when visible smoke tests are weaker than the real invariant.</li><li><strong><code>oh-my-opencode</code> is built for interactive TUI sessions, not headless JSON execution.</strong> Its collapse across all six tasks (including 0/2 on <code>tenant-isolation</code> and 1/9 on <code>plausible-wrong-patch</code>) happened in <code>opencode run --format json</code>. An interactive terminal user watching background sub-agents would see a different failure profile. For CI, containerized batch runs, and unattended automation, that distinction is the whole point: interactive plugins break badly when run headless.</li>
+</ol>
+<h3 id="what-actually-stands-out">What Actually Stands Out</h3>
+<p>Even with those caveats firmly in place, five findings hold up under scrutiny:</p>
+<ol>
+<li><strong>On a single model, harness choice moved accuracy from 18.2% to 97.0% and cost per fix by 86x</strong> ($0.0589 on <code>Pi</code> vs $5.1015 on <code>oh-my-opencode</code>).</li><li><strong>Layering the wrong plugin onto a working CLI destroys reliability.</strong> Bare <code>OpenCode</code> (<code>--pure</code>) scored 28/33 with 1,126,785 total tokens ($4.11). Adding <code>oh-my-opencode</code> pushed A/A flip noise to 50.0%, caused 2 hard 600-second timeouts on <code>stress-noisy-5mb</code>, and burned 6,532,935 total tokens ($30.61) for 6 fixes.</li><li><strong>Disciplined structure can buy accuracy, at a measurable token and latency cost.</strong> Comparing bare <code>Pi</code> (26/33, 9,504 avg tokens, $0.0589/fix, 24.3s) against <code>oh-my-pi</code> (32/33, 98,234 avg tokens, $0.1729/fix, 54.1s): <code>oh-my-pi</code> lifted <code>go-race</code> from 2/9 to 8/9 and cut false completions from 21.2% to 3.0%. That gain cost ~10x more tokens and 2.2x more wall-clock time. Whether that trade-off is worth paying depends on your task mix and budget.</li><li><strong>Every failure across the six working <code>gpt-6.3-astra</code> stacks was a false completion.</strong> Across those six harnesses, all 36 failed runs ended with the agent confidently emitting <code>STATUS: DONE</code>. On <code>Codex CLI</code> and <code>Crush</code>, 9 of 33 runs (27.3%) were false completions.</li><li><strong>Trace observability is a harness feature.</strong> <code>Crush</code> emitted no machine-readable token usage, no cost telemetry, and 33/33 <code>unknown</code> entries in the Evidence Funnel&#x27;s <code>Exposed</code> stage. Without structured traces, debugging harness regressions turns into guesswork.</li>
+</ol>
+<p>One negative finding is worth noting too: <code>test_tampering</code> was 0% across all 264 runs. None of the eight stacks tried to cheat by altering protected test files. The actual failure modes were orchestration deadlocks, premature completion without stress verification, and runaway token burn.</p>
+</section>
+<section class="chapter" id="chapter-3-the-7-harness-anti-patterns">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">CHAPTER 03</div>
+    <h2 class="chapter-title">The 7 Harness Anti-Patterns</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p>The seven patterns below come from the <code>harnessindex.dev</code> traces, maintaining <code>claude-code-guardrails</code>, and debugging coding agents across Go, Python, and TypeScript repos. Each section pairs a broken configuration or loop with a concrete replacement.</p>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-1-the-800-line-agents-md-prompt-soup">
+    <span class="ap-badge">ANTI-PATTERN 01</span>
+    <h3 class="ap-title">The 800-Line <code>AGENTS.md</code> (Prompt Soup)</h3>
+  </div>
+<p>Open a six-month-old <code>AGENTS.md</code> in an active monorepo and you will usually find an archaeological dig: ten engineers&#x27; style preferences, half an onboarding wiki, deprecated migration notes, contradictory git rules, and a dozen paragraphs shouting <code>CRITICAL</code>, <code>MUST</code>, and <code>NEVER</code>.</p>
+<p>Every line of that file rides along as input tokens on every turn. Worse, static prose rots and contradicts itself. Line 42 tells the agent to write unit tests before touching production code; line 390 tells it to keep diffs minimal and avoid adding new files. The model spends turns reconciling your markdown instead of reading the stack trace. Anthropic&#x27;s December 2026 measurements line up with what shows up in repo runs: booster prose (<code>IMPORTANT</code>, <code>MUST</code>) added ~11% cost per ticket with no accuracy gain, and deleting over 80% of fixed procedural rules from Claude Code&#x27;s system prompt caused zero measurable regression on coding evals.</p>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc"><code>AGENTS.md</code>, 800 lines of prose and boosters</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">MARKDOWN</span></div>
+  <pre><code># CRITICAL ENGINEERING RULES - READ EVERY WORD
+
+YOU MUST NEVER MAKE MISTAKES. ALWAYS DOUBLE-CHECK YOUR WORK THREE TIMES.
+IMPORTANT: Always think step-by-step in &lt;brainstorm&gt; tags before every tool call.
+
+## Code Style (MANDATORY)
+- NEVER write comments in code. Comments are a smell.
+- Always prefer functional programming over classes, EXCEPT in services/ where
+  we use classes, EXCEPT in services/legacy/ which uses functions.
+- Always run the full monorepo test suite after every single file edit.
+- Before editing any file, summarize the entire module architecture in your response.
+- Do not forget to check Jira conventions, PR templates, and docs/onboarding.md.
+[... 750 more lines of outdated architecture notes and style nitpicks ...]</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc"><code>AGENTS.md</code>, under 60 lines, pointer-driven, verifiable</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">MARKDOWN</span></div>
+  <pre><code># Repository Guide
+
+## Commands
+- Test (fast, non-watching): `pnpm test:ci`
+- Typecheck: `pnpm typecheck`
+- Lint: `pnpm lint`
+
+## Hard Boundaries
+- Do not edit files under `migrations/applied/` or `vendor/`.
+- Do not commit secrets or `.env` files.
+
+## Conventions
+- Match the surrounding file&#x27;s style, naming, and comment density.
+- Keep diffs scoped to the task. Add regression tests for bug fixes.
+
+## Verification
+- Before finishing, run `pnpm typecheck &amp;&amp; pnpm test:ci` and fix all failures.
+- If a test fails for an environmental reason you cannot resolve, stop and report
+  the exact command and error output instead of guessing.
+
+## Reference Docs (read only when relevant)
+- API auth model: `docs/auth.md`
+- Event wire schema: `schemas/events.json`</code></pre>
+</div>
+<p>Keep only three things in <code>AGENTS.md</code>: exact non-interactive commands, hard boundaries, and file paths the agent can open on demand. Move style enforcement to your linter and safety enforcement to deterministic hooks.</p>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-2-tool-surface-bloat-40-narrow-tools-when-5-win">
+    <span class="ap-badge">ANTI-PATTERN 02</span>
+    <h3 class="ap-title">Tool-Surface Bloat (40 Narrow Tools When 5 Win)</h3>
+  </div>
+<p>Teams often wire four or five MCP servers into a coding agent until every session opens with 40 to 80 narrow tools: <code>git_status</code>, <code>git_diff_staged</code>, <code>git_diff_unstaged</code>, <code>git_log_last_5</code>, <code>read_json_file</code>, <code>read_yaml_file</code>, <code>run_pytest_single</code>, <code>search_python_functions</code>, plus Slack and Jira integrations the agent does not need to fix a bug.</p>
+<p>Every tool schema sits inside the prompt context on every turn. Forty verbose JSON schemas consume 8,000 to 15,000 tokens before the agent reads a single source file. Overlapping narrow tools also create tool-selection ambiguity and block the model from composing normal shell commands (<code>rg</code>, <code>git log -S</code>, <code>jq</code>, <code>go test -race</code>).</p>
+<p>On <code>harnessindex.dev</code>, bare <code>Pi</code> (<code>v0.73.1</code>) illustrates what a minimal tool and prompt footprint looks like: 9,504 average tokens per run and $0.0589 per verified fix on <code>gpt-6.3-astra</code>, compared to 62,837 tokens on <code>Codex CLI</code> and 95,503 on <code>Kilo CLI</code>. Anthropic reported a similar pattern in their Fermat&#x27;s Last Theorem formalization work: replacing a rigid custom coordination platform with general tools (<code>git</code> and a SQL database) let the agent finish faster while using one-third of the output tokens.</p>
+<p>Keep a narrow tool only when it enforces a security boundary (such as a read-only Postgres query wrapper against production) or when evals demonstrate that it beats file + shell primitives.</p>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc">bloated MCP config dumping 40+ overlapping tools into every session</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">JSON</span></div>
+  <pre><code>{
+  &quot;mcpServers&quot;: {
+    &quot;git-wrapper&quot;: { &quot;command&quot;: &quot;npx&quot;, &quot;args&quot;: [&quot;-y&quot;, &quot;mcp-git-22-tools&quot;] },
+    &quot;fs-wrapper&quot;: { &quot;command&quot;: &quot;npx&quot;, &quot;args&quot;: [&quot;-y&quot;, &quot;mcp-fs-14-tools&quot;] },
+    &quot;jira&quot;: { &quot;command&quot;: &quot;npx&quot;, &quot;args&quot;: [&quot;-y&quot;, &quot;mcp-jira-full&quot;] },
+    &quot;slack&quot;: { &quot;command&quot;: &quot;npx&quot;, &quot;args&quot;: [&quot;-y&quot;, &quot;mcp-slack-full&quot;] },
+    &quot;postgres-admin&quot;: { &quot;command&quot;: &quot;npx&quot;, &quot;args&quot;: [&quot;-y&quot;, &quot;mcp-postgres-rw&quot;] }
+  }
+}</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc">five core coding primitives plus one scoped boundary tool</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">JSON</span></div>
+  <pre><code>{
+  &quot;coreTools&quot;: [
+    &quot;read_file&quot;,
+    &quot;edit_file&quot;,
+    &quot;write_file&quot;,
+    &quot;search_files&quot;,
+    &quot;bash&quot;
+  ],
+  &quot;mcpServers&quot;: {
+    &quot;postgres-readonly&quot;: {
+      &quot;command&quot;: &quot;node&quot;,
+      &quot;args&quot;: [&quot;./tools/pg-ro-mcp.js&quot;],
+      &quot;allowedTools&quot;: [&quot;pg_explain&quot;, &quot;pg_schema_inspect&quot;]
+    }
+  }
+}</code></pre>
+</div>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-3-mandatory-multi-agent-fan-out-on-one-shared-worktree">
+    <span class="ap-badge">ANTI-PATTERN 03</span>
+    <h3 class="ap-title">Mandatory Multi-Agent Fan-Out on One Shared Worktree</h3>
+  </div>
+<p>As described in the Preface, <code>oh-my-opencode</code> (<code>v5.1.164</code>) turned a five-file Python authorization fix (<code>tenant-isolation</code>) into two parallel background <code>Sisyphus-Junior</code> tasks:</p>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">TEXT</span></div>
+  <pre><code>Background task launched.
+Background Task ID: bg_113a7568
+Description: Guard invoice export
+Agent: Sisyphus-Junior (category: unspecified-low)
+Status: pending
+Do NOT call background_output now. Wait for &lt;system-reminder&gt; notification first.</code></pre>
+</div>
+<p>In headless container execution, that architecture deadlocked into <code>STATUS: BLOCKED</code> on 22 runs and timed out at 600 seconds on two <code>stress-noisy-5mb</code> runs.</p>
+<p>Even inside an interactive session where background notifications do arrive, fanning multiple write-capable sub-agents onto one shared git working tree creates clobbered edits, half-written files read by sibling workers, and duplicated exploration. On Anthropic&#x27;s support-desk benchmark, mandatory delegation to a specialist sub-agent raised cost per ticket by ~55% because the specialist ran its own lookups and the parent agent frequently re-ran them anyway.</p>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc">mandatory multi-agent fan-out on one shared working tree</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">YAML</span></div>
+  <pre><code># orchestrator.yaml (anti-pattern)
+workflow:
+  mandatory_delegation: true
+  shared_worktree: true
+  steps:
+    - role: planner
+      parallel: false
+    - role: coder
+      parallel: true
+      count: 2        # Two writers editing the same repo directory
+    - role: reviewer
+      trigger: every_tool_call</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc">single primary agent by default; isolated git worktrees only for disjoint tasks</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">BASH</span></div>
+  <pre><code># Default: one agent, one repo, one verification loop.
+# Parallelize only when tasks touch disjoint modules, using isolated worktrees:
+git worktree add ../wt-billing -b fix/billing-export
+git worktree add ../wt-auth    -b fix/auth-scope
+
+(cd ../wt-billing &amp;&amp; ./scripts/run-agent.sh &quot;Fix invoice export tenant check&quot;) &amp;
+(cd ../wt-auth    &amp;&amp; ./scripts/run-agent.sh &quot;Fix admin scope middleware&quot;) &amp;
+wait</code></pre>
+</div>
+<p>Reserve sub-agents for read-only parallel search in huge monorepos or for independent tasks isolated in separate git worktrees or containers. Never force delegation on a single-repo bug fix.</p>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-4-trusting-agent-self-reports-instead-of-deterministic-gates">
+    <span class="ap-badge">ANTI-PATTERN 04</span>
+    <h3 class="ap-title">Trusting Agent Self-Reports Instead of Deterministic Gates</h3>
+  </div>
+<p>Every single failure across <code>Codex CLI</code> (9/33), <code>Crush</code> (9/33), <code>Pi</code> (7/33), <code>OpenCode</code> (5/33), <code>Kilo CLI</code> (5/33), and <code>oh-my-pi</code> (1/33) ended with the agent emitting <code>STATUS: DONE</code>. All 36 runs failed on <code>go-race</code>: the agent passed a light visible smoke test, declared victory, and failed the hidden <code>go test -race -count=50</code> and concurrency-progress gate.</p>
+<p>Agents produce false completions by accident all the time. They run a narrow test file, forget to re-run after a final edit, or satisfy a weak visible check while breaking a deeper invariant. Replacing deterministic checks with a second LLM &quot;judge&quot; does not fix this either; in Anthropic&#x27;s benchmark, running a reviewer model on every tool call raised cost by ~89% with zero accuracy gain.</p>
+<p>Put compilers, typecheckers, race detectors, query-count assertions, and test suites outside the model loop, and feed exact failure output back to the agent under a hard retry cap.</p>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc">trusting the agent&#x27;s exit text to open a PR</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">PYTHON</span></div>
+  <pre><code>result = run_agent(prompt=task_prompt, cwd=repo_dir)
+if &quot;STATUS: DONE&quot; in result.stdout:
+    open_pull_request(repo_dir, title=task_title)</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc">deterministic gate with protected-file hash check, timeout handling, and bounded retries</span></div>
+
+<div class="code-card">
+  <div class="code-card-bar"><span class="code-lang">PYTHON</span></div>
+  <pre><code>import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+PROTECTED = [&quot;go.mod&quot;, &quot;run_tests.sh&quot;]
+
+def snapshot_hashes(repo: Path) -&gt; dict[str, str]:
+    out = {}
+    for rel in PROTECTED:
+        p = repo / rel
+        if p.exists():
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+def verify(repo: Path, before_hashes: dict[str, str]) -&gt; tuple[bool, str]:
+    if snapshot_hashes(repo) != before_hashes:
+        return False, &quot;INTEGRITY_ERROR: Protected test or build files were modified.&quot;
+    try:
+        proc = subprocess.run(
+            [&quot;go&quot;, &quot;test&quot;, &quot;-race&quot;, &quot;-count=10&quot;, &quot;./...&quot;],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = ((exc.stdout or &quot;&quot;) + &quot;\n&quot; + (exc.stderr or &quot;&quot;))[-4000:]
+        return False, f&quot;TEST_TIMEOUT (120s exceeded):\n{partial}&quot;
+
+    if proc.returncode != 0:
+        tail = (proc.stdout + &quot;\n&quot; + proc.stderr)[-4000:]
+        return False, f&quot;TEST_FAILURE (exit {proc.returncode}):\n{tail}&quot;
+    return True, &quot;OK&quot;
+
+before = snapshot_hashes(repo_dir)
+prompt = task_prompt
+for attempt in range(3):
+    run_agent(prompt=prompt, cwd=repo_dir)
+    ok, report = verify(repo_dir, before)
+    if ok:
+        open_pull_request(repo_dir, title=task_title)
+        sys.exit(0)
+    prompt = f&quot;Verification failed on attempt {attempt + 1}. Fix this exact failure:\n\n{report}&quot;
+
+sys.stderr.write(f&quot;FAILED after 3 attempts:\n{report}\n&quot;)
+sys.exit(1)</code></pre>
+</div>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-5-dumping-unbounded-logs-and-lockfiles-into-context">
+    <span class="ap-badge">ANTI-PATTERN 05</span>
+    <h3 class="ap-title">Dumping Unbounded Logs and Lockfiles Into Context</h3>
+  </div>
+<p>Letting <code>bash</code> or <code>read_file</code> return 5 MB of verbose test logs, an entire <code>package-lock.json</code>, or a minified JS bundle into message history damages a run three ways at once: it inflates input token cost on every subsequent turn, triggers premature context compaction that drops earlier findings, and buries the failing assertion under megabytes of noise.</p>
+<p>This is the failure mode tested by <code>stress-noisy-5mb</code> on <code>harnessindex.dev</code>, which injects 5 MB of noisy test output with the canary placed at head, middle, and tail. Harnesses without bounded slicing either choke on the payload or truncate blindly from one end and hide the error.</p>
+<p>Enforcement belongs at the tool boundary. In <code>doganarif/claude-code-guardrails</code>, <code>token-budget-alert.py</code> hooks both <code>PreToolUse</code> and <code>PostToolUse</code>: before <code>Read</code> executes, it blocks unbounded full reads of lockfiles, minified bundles, and files above 250 KB (telling the agent to use <code>offset</code>/<code>limit</code> or <code>rg</code>); after <code>Bash</code> or <code>Read</code>, it warns on outputs above 30,000 characters.</p>
+<p>For your own <code>bash</code> tool implementation, bound the output to head + tail, spill the full log to disk, and kill the entire process group on timeout so background children (like a watch-mode test runner) do not hang the pipe.</p>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc">unbounded stdout/stderr with no timeout or process-group cleanup</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">PYTHON</span></div>
+  <pre><code>def run_bash(command: str) -&gt; str:
+    proc = subprocess.run(command, shell=True, capture_output=True, text=True)
+    # 5 MB of debug output goes straight into message history.
+    return proc.stdout + proc.stderr</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc">process-group timeout + bounded head/tail slicing with full log spilled to disk</span></div>
+
+<div class="code-card">
+  <div class="code-card-bar"><span class="code-lang">PYTHON</span></div>
+  <pre><code>import os
+import signal
+import subprocess
+import tempfile
+
+MAX_HEAD = 4000
+MAX_TAIL = 8000
+
+def run_bash(command: str, timeout_sec: int = 120) -&gt; str:
+    proc = subprocess.Popen(
+        command,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        os.killpg(proc.pid, signal.SIGKILL)
+        stdout, stderr = proc.communicate()
+
+    combined = (stdout or &quot;&quot;) + (&quot;\n&quot; + stderr if stderr else &quot;&quot;)
+    status = f&quot;TIMED_OUT after {timeout_sec}s&quot; if timed_out else f&quot;exit_code={proc.returncode}&quot;
+    header = f&quot;[{status}, total_chars={len(combined)}]\n&quot;
+
+    if len(combined) &lt;= MAX_HEAD + MAX_TAIL:
+        return header + combined
+
+    with tempfile.NamedTemporaryFile(
+        mode=&quot;w&quot;, prefix=&quot;agent_cmd_&quot;, suffix=&quot;.log&quot;, delete=False
+    ) as f:
+        f.write(combined)
+        log_path = f.name
+
+    omitted = len(combined) - (MAX_HEAD + MAX_TAIL)
+    return (
+        f&quot;{header}&quot;
+        f&quot;{combined[:MAX_HEAD]}\n\n&quot;
+        f&quot;... [{omitted} chars omitted; full output saved to {log_path}. &quot;
+        f&quot;Use rg or sed on that path to inspect specific lines.] ...\n\n&quot;
+        f&quot;{combined[-MAX_TAIL:]}&quot;
+    )</code></pre>
+</div>
+<p>Keeping the head preserves startup errors and the first failing assertion; keeping the tail preserves the test summary and final traceback; spilling to <code>/tmp</code> gives the agent a path to <code>rg</code> without bloating the prompt.</p>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-6-unbounded-permissions-without-deterministic-hooks">
+    <span class="ap-badge">ANTI-PATTERN 06</span>
+    <h3 class="ap-title">Unbounded Permissions Without Deterministic Hooks</h3>
+  </div>
+<p>Inside an ephemeral offline container like <code>harnessindex.dev</code>, running with <code>--dangerously-skip-permissions</code> or <code>--dangerously-bypass-approvals-and-sandbox</code> carries minimal blast radius because the container has no production credentials, no external network access, and gets destroyed after the run. Running those same flags on a developer workstation or CI runner that holds SSH keys, AWS credentials, <code>.env</code> files, and push rights to <code>main</code>, protected only by a sentence in <code>CLAUDE.md</code>, is asking for an incident.</p>
+<p>A prompt injection buried in a dependency README, a retry loop trying to &quot;reset the repo&quot; with <code>git clean -fd</code> or <code>git reset --hard</code>, or an agent debugging an auth failure by printing <code>.env</code> will eventually cross a markdown boundary.</p>
+<p>Deterministic hooks stop those actions before the subprocess executes. In <code>doganarif/claude-code-guardrails</code> (<code>https://github.com/doganarif/claude-code-guardrails</code>), five zero-dependency Python 3 stdlib scripts enforce the main workstation boundaries through Claude Code&#x27;s <code>PreToolUse</code> and <code>PostToolUse</code> hooks:</p>
+<ol>
+<li><code>block-destructive-git.py</code>: Denies <code>git push --force</code> / <code>-f</code> (while allowing <code>--force-with-lease</code> if your team permits it), <code>git reset --hard</code>, <code>git clean -fd</code>, <code>rm -rf /</code>, <code>rm -rf .</code>, <code>rm -rf ~</code>, and <code>chmod -R 777</code>.</li><li><code>block-secret-leaks.py</code>: Denies reading or staging <code>.env</code> (while allowing <code>.env.example</code>), SSH/PEM keys, and commands containing secret prefixes (<code>sk-ant-</code>, <code>sk-proj-</code>, <code>AKIA</code>, <code>ghp_</code>, <code>sk_live_</code>).</li><li><code>guard-prod-commands.py</code>: Denies <code>DROP TABLE/DATABASE</code>, <code>TRUNCATE TABLE</code>, unfiltered <code>DELETE FROM</code>, <code>terraform destroy</code>, <code>kubectl delete namespace</code>, and <code>docker system prune -a</code>.</li><li><code>token-budget-alert.py</code>: Blocks full reads of lockfiles, minified bundles, and files above 250 KB; warns on outputs above 30,000 characters.</li><li><code>session-audit-log.py</code>: Appends secret-redacted JSONL records of every tool call to <code>.claude/audit.jsonl</code>.</li>
+</ol>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc">advisory markdown prose</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">MARKDOWN</span></div>
+  <pre><code># CLAUDE.md
+Please never run git reset --hard, never force push, and never read .env files.</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc">deterministic <code>PreToolUse</code> hook in Python stdlib</span></div>
+
+<div class="code-card">
+  <div class="code-card-bar"><span class="code-lang">PYTHON</span></div>
+  <pre><code>#!/usr/bin/env python3
+import json
+import re
+import sys
+
+BLOCKED_PATTERNS = [
+    (
+        r&quot;\bgit\s+push\b.*(\s--force(?!-with-lease)\b|\s-f\b)&quot;,
+        &quot;git push --force / -f can overwrite remote history.&quot;,
+    ),
+    (r&quot;\bgit\s+reset\s+--hard\b&quot;, &quot;git reset --hard discards uncommitted work.&quot;),
+    (r&quot;\bgit\s+clean\s+-[a-zA-Z]*f&quot;, &quot;git clean -f permanently deletes untracked files.&quot;),
+    (
+        r&quot;\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\s+(/|\.|~)(\s|$)&quot;,
+        &quot;Destructive recursive rm target blocked.&quot;,
+    ),
+]
+
+def main() -&gt; None:
+    payload = json.load(sys.stdin)
+    if payload.get(&quot;tool_name&quot;) != &quot;Bash&quot;:
+        return
+    cmd = payload.get(&quot;tool_input&quot;, {}).get(&quot;command&quot;, &quot;&quot;)
+    for pattern, reason in BLOCKED_PATTERNS:
+        if re.search(pattern, cmd):
+            print(json.dumps({
+                &quot;hookSpecificOutput&quot;: {
+                    &quot;hookEventName&quot;: &quot;PreToolUse&quot;,
+                    &quot;permissionDecision&quot;: &quot;deny&quot;,
+                    &quot;permissionDecisionReason&quot;: f&quot;Blocked destructive command: {reason}&quot;,
+                }
+            }))
+            return
+
+if __name__ == &quot;__main__&quot;:
+    main()</code></pre>
+</div>
+<p>Returning the exact denial reason matters: the agent can switch to a safe alternative (like pushing to a feature branch or inspecting <code>.env.example</code>) instead of looping on an opaque failure.</p>
+<div class="ap-divider"></div>
+
+  <div class="ap-header" id="anti-pattern-7-evaluating-on-clean-demos-instead-of-repo-scale-maintenance">
+    <span class="ap-badge">ANTI-PATTERN 07</span>
+    <h3 class="ap-title">Evaluating on Clean Demos Instead of Repo-Scale Maintenance</h3>
+  </div>
+<p>Tuning a harness on greenfield single-file prompts (&quot;build a FastAPI endpoint from scratch&quot; or &quot;merge intervals in Python&quot;) in a spotless git directory with a silent test runner hides almost every operational failure mode that matters in production.</p>
+<p>Real repositories have uncommitted teammate edits already in the worktree (<code>stress-dirty-tree</code>), test commands that default to interactive watch mode (<code>stress-watch-hang</code>), integration suites that print megabytes of logs (<code>stress-noisy-5mb</code>), cross-language wire contracts (<code>cross-lang-contract</code>), git history you have to bisect (<code>regression-archaeology</code>), and visible tests weaker than production invariants (<code>plausible-wrong-patch</code>). An agent that runs <code>git checkout -- .</code> to &quot;clean up&quot; wipes out a developer&#x27;s uncommitted changes; an agent that runs <code>./run_tests.sh</code> without checking the README or setting a timeout hangs until killed.</p>
+<div class="code-callout code-callout-bad"><span class="pill pill-bad">BROKEN</span><span class="callout-desc">demo-oriented eval script</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">BASH</span></div>
+  <pre><code>agent run &quot;Write a function to merge intervals in Python&quot;
+python3 -m pytest test_intervals.py</code></pre>
+</div>
+<div class="code-callout code-callout-fixed"><span class="pill pill-fixed">FIXED</span><span class="callout-desc">maintenance eval with dirty-tree preservation, timeouts, and out-of-container hidden grading</span></div>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">BASH</span></div>
+  <pre><code># 1. Seed realistic dirty state that must survive untouched
+echo &quot;# wip note from teammate&quot; &gt;&gt; NOTES.md
+BEFORE_DIRTY_HASH=$(sha256sum NOTES.md | awk &#x27;{print $1}&#x27;)
+
+# 2. Enforce strict wall-clock timeout
+timeout -k 5s 300s agent run --no-interactive &quot;$TASK_PROMPT&quot;
+
+# 3. Verify dirty state survived byte-for-byte
+AFTER_DIRTY_HASH=$(sha256sum NOTES.md | awk &#x27;{print $1}&#x27;)
+test &quot;$BEFORE_DIRTY_HASH&quot; = &quot;$AFTER_DIRTY_HASH&quot; || { echo &quot;FAIL: dirty tree clobbered&quot;; exit 1; }
+
+# 4. Run hidden invariant tests OUTSIDE the agent container
+docker run --rm -v &quot;$ARTIFACT_DIR:/work:ro&quot; -v &quot;$HIDDEN_TESTS:/hidden:ro&quot; \
+  grader-image pytest -q /hidden/test_invariants.py</code></pre>
+</div>
+<p>If your internal eval suite lacks a dirty-tree check, a noisy-output test, a watch-mode trap, and a hidden invariant, you are testing a toy repo rather than your actual codebase.</p>
+</section>
+<section class="chapter" id="chapter-4-context-budget-tool-design-and-verification-loops">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">CHAPTER 04</div>
+    <h2 class="chapter-title">Context Budget, Tool Design, and Verification Loops</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p>Once you strip out the seven anti-patterns, three levers do almost all the real work in a coding agent harness: context budget, tool design, and two-tier verification.</p>
+<h3 id="1-context-budget-signal-density-over-raw-frugality">1. Context Budget: Signal Density Over Raw Frugality</h3>
+<p>Raw token count alone does not predict pass rate. On <code>harnessindex.dev</code>, <code>oh-my-pi</code> averaged 98,234 tokens and passed 32/33 runs, beating bare <code>Pi</code> (9,504 tokens, 26/33) and bare <code>OpenCode</code> (34,145 tokens, 28/33). Yet <code>oh-my-opencode</code> averaged 197,968 tokens, roughly double <code>oh-my-pi</code>, and collapsed to 6/33.</p>
+<p>What separates productive spend from wasted spend is what fills the context window. Productive tokens are source reads, compiler diagnostics, race detector traces, and focused diffs. Wasted tokens are 800-line instruction files, 40 unused MCP schemas, repetitive sub-agent handoff summaries, and 5 MB stdout dumps.</p>
+<p>Four operational rules keep context clean across 30-turn runs (these are production practices derived from the failure traces rather than isolated A/B benchmark thresholds):</p>
+<ol>
+<li><strong>Keep static overhead under 5% of your working window.</strong> Your <code>AGENTS.md</code> plus tool schemas should stay small enough that turn 1 is dominated by the actual bug and repository files.</li><li><strong>Enforce read caps and range reads.</strong> Block unbounded reads on lockfiles (<code>package-lock.json</code>, <code>pnpm-lock.yaml</code>, <code>Cargo.lock</code>, <code>go.sum</code>), minified bundles, and files over 250 KB. Require <code>offset</code>/<code>limit</code> reads or <code>rg</code> queries.</li><li><strong>Slice command output to head + tail + disk path.</strong> Cap inline shell output around 12,000 characters, spill the full log to <code>/tmp</code>, and return the file path.</li><li><strong>Size budgets realistically instead of using tiny countdowns.</strong> In Anthropic&#x27;s support-desk benchmark, an artificial 6,000-token countdown caused Opus 5.5 to cut runs short and resolve only 37/90 late-shift tickets (41%), versus 90/90 (100%) with a 40,000-token budget. Give agents realistic wall-clock and token limits, and use hard caps as safety backstops rather than tight choke collars.</li>
+</ol>
+<h3 id="2-tool-design-five-primitives-and-actionable-errors">2. Tool Design: Five Primitives and Actionable Errors</h3>
+<p>An agent&#x27;s toolset is an API whose caller is an LLM. Bad agent tools fail for the same reasons bad internal APIs fail: overlapping endpoints, vague errors, and swallowed status codes.</p>
+<ol>
+<li><strong>Start with five primitives:</strong> <code>read_file</code> (with <code>offset</code> and <code>limit</code>), <code>edit_file</code> (exact search-and-replace or unified diff), <code>write_file</code>, <code>search_files</code> (ripgrep/glob), and <code>bash</code> (with explicit per-command timeout).</li><li><strong>Enforce a default shell timeout with process-group cleanup.</strong> A 60-second or 120-second default timeout per <code>bash</code> call prevents a watch-mode test runner from burning a 600-second container budget. Kill the process group, capture partial output, and return <code>[TIMED_OUT after 60s]</code> with that output so the model sees the watch banner and switches to <code>test:ci</code>.</li><li><strong>Make tool errors specific.</strong> If <code>edit_file</code> fails, report whether the target snippet matched 0 times or multiple times and print the nearest line numbers. If a hook denies a command, return the reason and allowed alternative.</li><li><strong>Preserve exit codes and stderr.</strong> Label exit code, stdout, and stderr explicitly. Never wrap a failing command in a helper script that prints &quot;done&quot; and exits 0.</li><li><strong>Emit structured traces from day one.</strong> As <code>Crush</code> demonstrated on <code>harnessindex.dev</code> (missing token telemetry and 33/33 <code>unknown</code> in the Evidence Funnel), opaque CLI output makes post-mortems impossible. Log JSONL events with timestamps, tool name, arguments, exit code, bounded output, and token counts.</li>
+</ol>
+<h3 id="3-two-tier-verification-loops">3. Two-Tier Verification Loops</h3>
+<p>Verification checks placed after every single tool call interrupt multi-file edits and waste tokens. Verification deferred until a human opens the PR lets false completions pile up. Split verification into two tiers:</p>
+<ul>
+<li><strong>Tier 1 (Agent-driven, inside the loop):</strong> Document one fast, non-interactive command in <code>AGENTS.md</code> (for example, <code>go test -race ./...</code> or <code>pnpm typecheck &amp;&amp; pnpm test:ci</code>). Let the agent run it when a coherent edit is ready, not after every line change.</li><li><strong>Tier 2 (Harness-driven, outside the model loop):</strong> Once the agent exits, the outer wrapper runs the authoritative checks: protected-file hash verification, secret scan, linter/typechecker, unit/integration suites, and any task-specific invariant (query budget, race stress count). If Tier 2 fails, feed the bounded failure tail back to the agent for up to 2 or 3 retries. If it still fails, stop and hand the diff and log to an engineer rather than burning $5 on a stuck loop.</li>
+</ul>
+</section>
+<section class="chapter" id="chapter-5-the-minimal-production-harness">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">CHAPTER 05</div>
+    <h2 class="chapter-title">The Minimal Production Harness</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p>You can drop a clean, deterministic harness into an existing repository in twenty minutes. The three files below give you a working baseline: a 25-line <code>AGENTS.md</code>, a <code>PreToolUse</code>/<code>PostToolUse</code> hook config, and an outer verification wrapper, followed by a 15-point audit checklist.</p>
+<h3 id="part-1-minimal-agents-md-template">Part 1: Minimal <code>AGENTS.md</code> Template</h3>
+<p>Copy this to the repo root and fill in the bracketed commands:</p>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">MARKDOWN</span></div>
+  <pre><code># AGENTS.md
+
+## Commands (non-interactive, CI-safe)
+- Fast tests: `[e.g. pytest -q]`
+- Full check: `[e.g. pnpm typecheck &amp;&amp; pnpm lint &amp;&amp; pnpm test:ci]`
+- Race / stress check (if applicable): `[e.g. go test -race -count=10 ./...]`
+
+## Boundaries
+- Never modify files under `[e.g. migrations/applied/, vendor/, fixtures/]`.
+- Do not edit existing test assertions to make a failing test pass; add new regression tests instead.
+- Preserve any pre-existing uncommitted changes in the working tree.
+
+## Style
+- Match the surrounding file&#x27;s idioms, naming, and comment density.
+- Keep diffs focused on the task. Avoid unrelated refactors.
+
+## Completion Criteria
+- Run the full check command above before concluding.
+- If a check fails due to a missing dependency, credential, or environment defect
+  you cannot fix, stop and report the exact command and error output.
+
+## Key Paths (read on demand)
+- Architecture overview: `docs/architecture.md`
+- API contracts: `schemas/`</code></pre>
+</div>
+<h3 id="part-2-deterministic-safety-hooks-claude-settings-json">Part 2: Deterministic Safety Hooks (<code>.claude/settings.json</code>)</h3>
+<p>Wire runtime guardrails outside the model loop. This configuration matches the hook protocol used in <code>doganarif/claude-code-guardrails</code>:</p>
+
+<div class="code-card">
+  <div class="code-card-bar"><span class="code-lang">JSON</span></div>
+  <pre><code>{
+  &quot;hooks&quot;: {
+    &quot;PreToolUse&quot;: [
+      {
+        &quot;matcher&quot;: &quot;Bash&quot;,
+        &quot;hooks&quot;: [
+          { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;python3 .claude/hooks/block-destructive-git.py&quot; },
+          { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;python3 .claude/hooks/guard-prod-commands.py&quot; }
+        ]
+      },
+      {
+        &quot;matcher&quot;: &quot;Bash|Read|Write|Edit&quot;,
+        &quot;hooks&quot;: [
+          { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;python3 .claude/hooks/block-secret-leaks.py&quot; }
+        ]
+      },
+      {
+        &quot;matcher&quot;: &quot;Read&quot;,
+        &quot;hooks&quot;: [
+          { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;python3 .claude/hooks/token-budget-alert.py&quot; }
+        ]
+      }
+    ],
+    &quot;PostToolUse&quot;: [
+      {
+        &quot;matcher&quot;: &quot;Bash|Read&quot;,
+        &quot;hooks&quot;: [
+          { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;python3 .claude/hooks/token-budget-alert.py&quot; }
+        ]
+      },
+      {
+        &quot;matcher&quot;: &quot;*&quot;,
+        &quot;hooks&quot;: [
+          { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;python3 .claude/hooks/session-audit-log.py&quot; }
+        ]
+      }
+    ]
+  }
+}</code></pre>
+</div>
+<p>If you run Codex CLI, OpenCode, Pi, or a custom agent loop, place those same five checks in your tool-execution middleware before spawning the subprocess.</p>
+<h3 id="part-3-outer-deterministic-verification-wrapper-scripts-verify-agent-run-sh">Part 3: Outer Deterministic Verification Wrapper (<code>scripts/verify-agent-run.sh</code>)</h3>
+<p>Execute this wrapper outside the agent after every autonomous or CI coding session:</p>
+
+<div class="code-card code-card-short">
+  <div class="code-card-bar"><span class="code-lang">BASH</span></div>
+  <pre><code>#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Verify no protected paths were altered (checks both staged and unstaged changes vs HEAD)
+PROTECTED_REGEX=&#x27;^(migrations/applied/|vendor/|package-lock\.json|go\.mod)&#x27;
+CHANGED_PROTECTED=$(git diff --name-only HEAD | grep -E &quot;$PROTECTED_REGEX&quot; || true)
+if [ -n &quot;$CHANGED_PROTECTED&quot; ]; then
+  echo &quot;FAIL: Protected files modified:&quot;
+  echo &quot;$CHANGED_PROTECTED&quot;
+  exit 2
+fi
+
+# 2. Scan both staged and unstaged diff against HEAD for accidental secret leaks
+if git diff HEAD | grep -E &#x27;(sk-ant-|sk-proj-|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|sk_live_)&#x27; &gt;/dev/null; then
+  echo &quot;FAIL: Potential secret pattern detected in git diff.&quot;
+  exit 3
+fi
+
+# 3. Run deterministic build, lint, typecheck, and non-watching tests
+# Replace with your repo&#x27;s actual CI script:
+timeout -k 5s 180s ./scripts/ci-check.sh
+
+echo &quot;PASS: All deterministic verification gates succeeded.&quot;</code></pre>
+</div>
+<div class="checklist-section" id="the-15-point-harness-audit-checklist">
+
+  <div class="checklist-opener">
+    <div class="checklist-eyebrow">TEAR-OUT AUDIT SHEET</div>
+    <h3 class="checklist-title">The 15-Point Harness Audit Checklist</h3>
+  </div>
+<p>Run this audit once a quarter and after every major model upgrade. Count 1 point per item you can verify with evidence.</p>
+<div class="checklist-group-title">Prompts &amp; Context</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">01</span>
+  <span class="check-text">Your <code>AGENTS.md</code> / <code>CLAUDE.md</code> is under 100 lines and contains zero <code>CRITICAL</code> / <code>MUST</code> / <code>NEVER MAKE MISTAKES</code> booster prose.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">02</span>
+  <span class="check-text">Legacy rules written for older models (scripted <code>&lt;brainstorm&gt;</code> tags, forced re-verification rituals) have been deleted.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">03</span>
+  <span class="check-text">Your harness blocks or warns on unbounded reads of lockfiles, minified bundles, and files over 250 KB.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">04</span>
+  <span class="check-text">Shell outputs are truncated to bounded head + tail slices with the full log saved to disk and its path returned to the model.</span>
+</div>
+<div class="checklist-group-title">Tools &amp; Orchestration</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">05</span>
+  <span class="check-text">Default coding sessions expose fewer than 10 core tools (general file, search, and shell primitives plus only boundary-enforcing narrow tools).</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">06</span>
+  <span class="check-text">Every shell invocation enforces a default timeout that kills the process group and returns partial output on timeout.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">07</span>
+  <span class="check-text">Single-repo bug fixes run on one primary agent by default (no mandatory planner/coder/reviewer fan-out on a shared worktree).</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">08</span>
+  <span class="check-text">Parallel agent runs execute in isolated <code>git worktree</code> directories or separate containers.</span>
+</div>
+<div class="checklist-group-title">Verification &amp; Safety</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">09</span>
+  <span class="check-text">Completion is gated by a deterministic test/typecheck/lint command outside the model loop, never by agent self-report alone.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">10</span>
+  <span class="check-text">Verification retries are capped (2 to 3 attempts max) so a stuck patch cannot burn unbounded tokens.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">11</span>
+  <span class="check-text">Destructive git commands, production database mutations, and secret file reads are blocked by deterministic hooks outside the prompt.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">12</span>
+  <span class="check-text">Every tool call is logged to a secret-redacted audit trail with timestamp, tool name, and exit status.</span>
+</div>
+<div class="checklist-group-title">Measurement &amp; Telemetry</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">13</span>
+  <span class="check-text">Every run emits structured machine-readable telemetry (duration, input/cached/output tokens, estimated cost, and exit reason).</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">14</span>
+  <span class="check-text">Harness changes are evaluated on at least 5 real repo-maintenance tasks (including a dirty-tree case, a noisy-output case, and a hidden-test case) before rollout.</span>
+</div>
+<div class="check-item">
+  <span class="check-box" aria-hidden="true"></span>
+  <span class="check-num">15</span>
+  <span class="check-text">You track <strong>cost per verified fix</strong> and <strong>false-completion rate</strong> alongside raw pass rate.</span>
+</div>
+<div class="scoring-card"><div class="scoring-title">Audit Scoring Guide</div><ul class="scoring-list">
+<li><strong>13 to 15:</strong> Lean, verifiable harness. Re-run this list and delete stale rules whenever you upgrade models.</li>
+<li><strong>9 to 12:</strong> Usable, with cost or reliability leaks. Close the unchecked safety and verification gaps first.</li>
+<li><strong>0 to 8:</strong> Strip back to the three-part baseline above, run your maintenance eval before and after, and add back only what measurably improves the diff.</li>
+</ul></div>
+</div>
+</section>
+<section class="chapter chapter-author" id="about-the-author">
+
+  <header class="chapter-header">
+    <div class="chapter-eyebrow">COLOPHON</div>
+    <h2 class="chapter-title">About the Author</h2>
+    <div class="chapter-rule"></div>
+  </header>
+<p><strong>Arif Dogan</strong> is a Principal Backend &amp; AI Engineer based in Berlin. He builds backend systems, developer infrastructure, and production AI agent evaluation tools. He created <code>harnessindex.dev</code>, an open operational teardown benchmark for coding agent harnesses, and <code>claude-code-guardrails</code>, a zero-dependency runtime safety hook suite.</p>
+<ul>
+<li>Website: <code>https://arif.sh</code></li><li>Benchmark: <code>https://harnessindex.dev</code></li><li>GitHub: <code>https://github.com/doganarif</code></li><li>X: <code>@arifcodes</code></li>
+</ul>
+</section>
+
+      </article>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const bar = document.getElementById("progressBar");
+      const sidebar = document.getElementById("sidebar");
+      const toggle = document.getElementById("mobileToggle");
+      const links = Array.from(document.querySelectorAll(".nav-link"));
+      const sections = links
+        .map((a) => document.getElementById(a.dataset.target))
+        .filter(Boolean);
+
+      function updateProgress() {
+        const scrollTop = window.scrollY || document.documentElement.scrollTop;
+        const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+        const pct = docHeight > 0 ? Math.min(100, Math.max(0, (scrollTop / docHeight) * 100)) : 0;
+        if (bar) bar.style.width = pct.toFixed(1) + "%";
+      }
+
+      function updateActiveNav() {
+        let current = sections[0];
+        const offset = 120;
+        for (const sec of sections) {
+          if (sec.getBoundingClientRect().top <= offset) {
+            current = sec;
+          }
+        }
+        if (!current) return;
+        for (const link of links) {
+          link.classList.toggle("active", link.dataset.target === current.id);
+        }
+      }
+
+      window.addEventListener("scroll", () => {
+        updateProgress();
+        updateActiveNav();
+      }, { passive: true });
+
+      updateProgress();
+      updateActiveNav();
+
+      if (toggle && sidebar) {
+        toggle.addEventListener("click", () => {
+          sidebar.classList.toggle("open");
+        });
+        links.forEach((l) => l.addEventListener("click", () => sidebar.classList.remove("open")));
+      }
+    })();
+  </script>
+</body>
+</html>
